@@ -9,6 +9,8 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+import numpy as np
+
 from .pipeline import PointOptions
 from .products import DEFAULT_BREAKS
 
@@ -91,6 +93,77 @@ def cmd_figures(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_trees(args: argparse.Namespace) -> int:
+    from .raster import read_band
+    from .trees import crown_width_conifer, crown_width_deciduous, crowns, to_geodata, tree_tops
+
+    chm, tf, crs = read_band(Path(args.build) / "chm.tif")
+    width = crown_width_conifer if args.forest == "conifer" else crown_width_deciduous
+    rows, cols, h = tree_tops(
+        chm, tf.a, args.min_height, crown_width=width, window_scale=args.window_scale
+    )
+    labels = crowns(chm, rows, cols, height_fraction=args.crown_fraction)
+    tops, crown_gdf = to_geodata(chm, tf, crs, rows, cols, labels)
+    out = Path(args.build) / "trees.gpkg"
+    tops.to_file(out, layer="tree_tops", driver="GPKG")
+    crown_gdf.to_file(out, layer="crowns", driver="GPKG")
+    area_ha = float(np.isfinite(chm).sum()) * tf.a * tf.a / 1e4
+    summary = {
+        "trees": int(len(tops)),
+        "trees_per_ha": round(len(tops) / area_ha, 1),
+        "median_height_m": round(float(np.median(h)), 1) if len(h) else None,
+        "median_crown_diameter_m": round(float(crown_gdf["crown_diameter_m"].median()), 1),
+        "parameters": {
+            "min_height": args.min_height,
+            "forest": args.forest,
+            "window_scale": args.window_scale,
+            "crown_fraction": args.crown_fraction,
+        },
+    }
+    (Path(args.build) / "trees.json").write_text(json.dumps(summary, indent=2))
+    print(json.dumps(summary, indent=2))
+    print(f"  {out} (layers tree_tops, crowns)")
+    return 0
+
+
+def cmd_change(args: argparse.Namespace) -> int:
+    from .change import CHANGE_CLASSES, CHANGE_COLORS, change
+    from .raster import write_cog
+
+    r = change(
+        str(Path(args.before) / "chm.tif"),
+        str(Path(args.after) / "chm.tif"),
+        args.res,
+        args.loss,
+        args.gain,
+    )
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    tags = {"BEFORE": args.before, "AFTER": args.after}
+    write_cog(
+        out / "change_m.tif",
+        r.diff,
+        r.grid.transform,
+        r.grid.crs,
+        tags=tags,
+        descriptions=["canopy height change, after minus before (m)"],
+    )
+    write_cog(
+        out / "change_class.tif",
+        r.classes,
+        r.grid.transform,
+        r.grid.crs,
+        dtype="uint8",
+        nodata=0,
+        resampling="mode",
+        colormap=CHANGE_COLORS,
+        tags={**tags, "CLASSES": json.dumps(CHANGE_CLASSES)},
+    )
+    (out / "change.json").write_text(json.dumps(r.summary, indent=2))
+    print(json.dumps(r.summary, indent=2))
+    return 0
+
+
 def cmd_build(args: argparse.Namespace) -> int:
     from .build import BuildConfig, DownloadTooLarge, build
 
@@ -120,6 +193,7 @@ def cmd_build(args: argparse.Namespace) -> int:
         exclude=tuple(Path(p) for p in args.exclude or ()),
         cache_dir=Path(args.cache_dir),
         keep_tiles=args.keep_tiles,
+        download_workers=args.download_workers,
     )
     try:
         result = build(cfg)
@@ -168,6 +242,38 @@ def make_parser() -> argparse.ArgumentParser:
     f.add_argument("--title", default="Canopy height model", help="map title")
     f.set_defaults(func=cmd_figures)
 
+    t = sub.add_parser("trees", help="tree tops (local maxima) and crown outlines")
+    t.add_argument("--build", required=True, help="output folder of `chm build`")
+    t.add_argument("--min-height", type=float, default=5.0, help="shortest tree top (m)")
+    t.add_argument(
+        "--forest",
+        choices=["deciduous", "conifer"],
+        default="deciduous",
+        help="crown width allometry (Popescu and Wynne 2004)",
+    )
+    t.add_argument(
+        "--window-scale",
+        type=float,
+        default=0.5,
+        help="search window as a share of predicted crown width",
+    )
+    t.add_argument(
+        "--crown-fraction",
+        type=float,
+        default=0.5,
+        help="crown cells must be at least this share of the top's height",
+    )
+    t.set_defaults(func=cmd_trees)
+
+    c = sub.add_parser("change", help="canopy height change between two builds")
+    c.add_argument("--before", required=True, help="earlier build folder")
+    c.add_argument("--after", required=True, help="later build folder")
+    c.add_argument("--out", required=True, help="output folder")
+    c.add_argument("--res", type=float, help="comparison cell size (default: the coarser CHM)")
+    c.add_argument("--loss", type=float, default=5.0, help="drop in meters that counts as loss")
+    c.add_argument("--gain", type=float, default=5.0, help="rise in meters that counts as gain")
+    c.set_defaults(func=cmd_change)
+
     b = sub.add_parser("build", help="build a CHM and structure products for an AOI")
     b.add_argument("--aoi", required=True, help="AOI polygon file")
     b.add_argument("--res", type=float, default=1.0, help="cell size in meters (default 1)")
@@ -213,6 +319,7 @@ def make_parser() -> argparse.ArgumentParser:
         help="polygons that are not vegetation, set to 0 m (repeatable)",
     )
     b.add_argument("--workers", type=int, default=4, help="parallel tiles")
+    b.add_argument("--download-workers", type=int, default=4, help="parallel EPT downloads")
     b.add_argument(
         "--max-download-gb",
         type=float,
