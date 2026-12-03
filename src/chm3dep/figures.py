@@ -98,39 +98,50 @@ def chm_map(build_dir: Path, aoi: Path, out: Path, title: str) -> Path:
 
 
 def height_histogram(build_dir: Path, out: Path, threshold: float = 2.0) -> Path:
+    """Heights of canopy cells only; the open share is stated, not drawn, so it does not
+    flatten the forest's profile."""
     _style()
-    chm, _, _ = _read(build_dir / "chm.tif")
+    chm, tf, _ = _read(build_dir / "chm.tif")
     h = chm[np.isfinite(chm)]
     canopy = h[h > threshold]
+    cell_ha = tf.a * tf.a / 1e4
     fig, ax = plt.subplots(figsize=(8, 4))
-    bins = np.arange(0, 51, 1)
-    counts, edges = np.histogram(h, bins=bins)
-    share = 100 * counts / h.size
-    ax.bar(edges[:-1], share, width=0.85, align="edge", color=SERIES[0], linewidth=0)
-    ax.axvline(threshold, color=TEXT_2, linewidth=1, linestyle=(0, (3, 3)))
+    bins = np.arange(threshold, 51, 1)
+    counts, edges = np.histogram(canopy, bins=bins)
+    ax.bar(
+        edges[:-1],
+        100 * counts / canopy.size,
+        width=0.85,
+        align="edge",
+        color=SERIES[0],
+        linewidth=0,
+    )
+    med, p95 = np.median(canopy), np.percentile(canopy, 95)
+    ax.axvline(med, color=TEXT_2, linewidth=1, linestyle=(0, (3, 3)))
     ax.text(
-        threshold + 0.6,
-        share.max() * 0.95,
-        f"canopy threshold ({threshold:g} m)",
+        med + 0.5,
+        ax.get_ylim()[1] * 0.97,
+        f"median {med:.1f} m",
         color=TEXT_2,
         fontsize=9,
         va="top",
     )
-    med, p95 = np.median(canopy), np.percentile(canopy, 95)
     ax.text(
         0.99,
-        0.95,
-        f"canopy cells: median {med:.1f} m, 95th percentile {p95:.1f} m\n"
-        f"canopy cover {100 * canopy.size / h.size:.0f}% of {h.size / 1e4:,.0f} ha",
+        0.97,
+        f"canopy cover {100 * canopy.size / h.size:.0f}% of {h.size * cell_ha:,.0f} ha\n"
+        f"95th percentile {p95:.1f} m\n"
+        f"not shown: {100 * (1 - canopy.size / h.size):.0f}% of the area under "
+        f"{threshold:g} m\n(fields, lawns, gaps)",
         transform=ax.transAxes,
         ha="right",
         va="top",
         color=TEXT,
         fontsize=9,
     )
-    ax.set_xlabel("canopy height (m), 1 m cells")
-    ax.set_ylabel("share of area (%)")
-    ax.set_title("Height distribution")
+    ax.set_xlabel("canopy height (m), 1 m cells taller than 2 m")
+    ax.set_ylabel("share of canopy area (%)")
+    ax.set_title("Height distribution of the canopy")
     ax.set_xlim(0, 50)
     ax.grid(axis="x", visible=False)
     fig.savefig(out, dpi=150, bbox_inches="tight")
@@ -154,6 +165,7 @@ def comparison_scatter(build_dir: Path, out: Path) -> Path:
             cmap=BLUES,
             mincnt=1,
             linewidths=0,
+            bins="log",  # open fields pile up at 0 m; a log scale keeps the forest visible
         )
         ax.plot([0, 50], [0, 50], color=TEXT_2, linewidth=1, linestyle=(0, (3, 3)))
         d = g["value"] - g["ours"]
