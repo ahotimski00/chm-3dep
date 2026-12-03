@@ -2,8 +2,8 @@
 .conda/
 
 # Downloaded inputs and generated products (rebuilt by the pipeline)
-data/
-outputs/
+/data/
+/outputs/
 
 # Python
 __pycache__/
