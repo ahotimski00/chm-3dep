@@ -36,6 +36,8 @@ class PointOptions:
     outlier_k: int = 8  # neighbors used to judge whether a point is isolated
     outlier_multiplier: float = 3.0  # standard deviations beyond the mean neighbor distance
     ept_resolution: float | None = None  # thin EPT reads to this point spacing (meters)
+    ept_requests: int = 4  # concurrent HTTP requests per EPT reader (PDAL's default of 15
+    # times several parallel tiles overwhelmed the connection and aborted reads)
 
 
 def bounds_str(b: Bounds) -> str:
@@ -45,7 +47,10 @@ def bounds_str(b: Bounds) -> str:
 
 
 def reader_stage(
-    source: str, read_bounds: Bounds | None = None, ept_resolution: float | None = None
+    source: str,
+    read_bounds: Bounds | None = None,
+    ept_resolution: float | None = None,
+    ept_requests: int = 4,
 ) -> Stage:
     """Reader for an EPT dataset (URL to ept.json), a COPC file, or a plain LAS/LAZ file.
 
@@ -53,7 +58,7 @@ def reader_stage(
     and COPC readers can use it to skip data; plain LAS files are read whole and cropped later.
     """
     if source.endswith("ept.json"):
-        stage: Stage = {"type": "readers.ept", "filename": source}
+        stage: Stage = {"type": "readers.ept", "filename": source, "requests": ept_requests}
         if read_bounds:
             stage["bounds"] = bounds_str(read_bounds)
         if ept_resolution:
@@ -167,7 +172,7 @@ def tile_pipeline(
     sides); `grid` is the unbuffered tile that the rasters cover.
     """
     return [
-        reader_stage(source, read_bounds, opts.ept_resolution),
+        reader_stage(source, read_bounds, opts.ept_resolution, opts.ept_requests),
         *normalize_stages(out_epsg, crop, opts),
         *raster_stages(grid, res, chm_path, dtm_path),
     ]

@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import os
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
@@ -55,10 +56,26 @@ HTTP_ENV = {
 }
 
 
-def _get_json(url: str, timeout: float = 120.0) -> dict:
-    req = urllib.request.Request(url, headers={"User-Agent": "chm3dep"})
+def _get_json(url: str, timeout: float = 120.0, headers: dict[str, str] | None = None) -> dict:
+    req = urllib.request.Request(url, headers={"User-Agent": "chm3dep", **(headers or {})})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.load(r)
+
+
+class NeonTokenMissing(RuntimeError):
+    """NEON data downloads need a personal API token (free account, required since 2026)."""
+
+
+def neon_headers() -> dict[str, str]:
+    """NEON API token header from the NEON_TOKEN environment variable."""
+    token = os.environ.get("NEON_TOKEN", "").strip()
+    if not token:
+        raise NeonTokenMissing(
+            "NEON downloads need a personal API token. Create a free account at "
+            "https://data.neonscience.org, generate a token on the My Account page, and set "
+            "it with: export NEON_TOKEN=..."
+        )
+    return {"X-API-Token": token}
 
 
 # --- Structures to exclude ------------------------------------------------------------------
@@ -231,7 +248,9 @@ def neon_chm_tiles(
     month = next((m for m in sorted(months) if m.startswith(str(year))), None)
     if month is None:
         raise LookupError(f"No NEON CHM for {site} in {year}. Available: {sorted(months)}")
-    files = _get_json(f"{NEON_API}/data/{NEON_CHM_PRODUCT}/{site}/{month}")["data"]["files"]
+    headers = neon_headers()
+    url = f"{NEON_API}/data/{NEON_CHM_PRODUCT}/{site}/{month}"
+    files = _get_json(url, headers=headers)["data"]["files"]
     xmin, ymin, xmax, ymax = bounds_utm
     out_dir = cache_dir / "neon" / site / month
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -246,7 +265,9 @@ def neon_chm_tiles(
             continue
         path = out_dir / name
         if not path.exists():
-            urllib.request.urlretrieve(f["url"], path)
+            req = urllib.request.Request(f["url"], headers={"User-Agent": "chm3dep", **headers})
+            with urllib.request.urlopen(req, timeout=300) as r, open(path, "wb") as fh:
+                fh.write(r.read())
         paths.append(str(path))
     log.info("NEON %s %s: %d CHM tiles", site, month, len(paths))
     return paths

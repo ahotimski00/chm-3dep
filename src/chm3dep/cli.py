@@ -53,6 +53,44 @@ def cmd_structures(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_validate(args: argparse.Namespace) -> int:
+    from .geo import WGS84, aoi_in, load_aoi
+    from .validate import validate
+
+    build_dir = Path(args.build)
+    bounds = aoi_in(load_aoi(args.aoi), WGS84).bounds
+    report = validate(
+        build_dir / "chm.tif",
+        build_dir / "dtm.tif",
+        build_dir / "validation",
+        [r.strip() for r in args.refs.split(",") if r.strip()],
+        bounds,
+        cache_dir=Path(args.cache_dir),
+        neon_site=args.neon_site,
+        n_1m=args.n,
+        n_10m=args.n10,
+        seed=args.seed,
+    )
+    rows = report["overall"]
+    assert isinstance(rows, list)
+    print(f"{'reference':<12} {'scale':<9} {'n':>5} {'bias':>6} {'MAE':>6} {'RMSE':>6} {'r':>5}")
+    for m in rows:
+        print(
+            f"{m['reference']:<12} {m['scale']:<9} {m['n']:>5} {m['bias']:>6.2f} "
+            f"{m['mae']:>6.2f} {m['rmse']:>6.2f} {m['r']:>5.2f}"
+        )
+    print(f"Details in {build_dir / 'validation'}")
+    return 0
+
+
+def cmd_figures(args: argparse.Namespace) -> int:
+    from .figures import make_all
+
+    for f in make_all(Path(args.build), Path(args.aoi), Path(args.out), args.title):
+        print(f)
+    return 0
+
+
 def cmd_build(args: argparse.Namespace) -> int:
     from .build import BuildConfig, DownloadTooLarge, build
 
@@ -108,6 +146,27 @@ def make_parser() -> argparse.ArgumentParser:
     st.add_argument("--aoi", required=True, help="AOI polygon file")
     st.add_argument("--out", required=True, help="output GeoJSON")
     st.set_defaults(func=cmd_structures)
+
+    v = sub.add_parser("validate", help="compare a CHM with reference canopy height products")
+    v.add_argument("--build", required=True, help="output folder of `chm build`")
+    v.add_argument("--aoi", required=True, help="AOI polygon file")
+    v.add_argument(
+        "--refs",
+        default="meta_v2,eth",
+        help="comma separated: neon_<year>, meta_v2, meta_v1, eth (default meta_v2,eth)",
+    )
+    v.add_argument("--neon-site", help="NEON site code for neon_<year> references, e.g. SCBI")
+    v.add_argument("--n", type=int, default=5000, help="random 1 m cells to sample")
+    v.add_argument("--n10", type=int, default=2000, help="random 10 m blocks to sample")
+    v.add_argument("--seed", type=int, default=42)
+    v.set_defaults(func=cmd_validate)
+
+    f = sub.add_parser("figures", help="make README figures from a build (and its validation)")
+    f.add_argument("--build", required=True, help="output folder of `chm build`")
+    f.add_argument("--aoi", required=True, help="AOI polygon file")
+    f.add_argument("--out", default="docs/figures", help="folder for PNGs")
+    f.add_argument("--title", default="Canopy height model", help="map title")
+    f.set_defaults(func=cmd_figures)
 
     b = sub.add_parser("build", help="build a CHM and structure products for an AOI")
     b.add_argument("--aoi", required=True, help="AOI polygon file")

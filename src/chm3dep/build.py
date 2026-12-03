@@ -9,12 +9,13 @@ from __future__ import annotations
 import json
 import logging
 import platform
+import shutil
 import subprocess
 import sys
 import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 import geopandas as gpd
@@ -37,7 +38,7 @@ from .geo import (
     snap_bounds,
     transform_bounds,
 )
-from .pipeline import NODATA, PointOptions, tile_pipeline, to_json
+from .pipeline import NODATA, PointOptions, reader_stage, tile_pipeline, to_json
 from .products import (
     CLASS_NODATA,
     DEFAULT_BREAKS,
@@ -222,6 +223,59 @@ def _job_from_json(text: str) -> TileJob:
     return TileJob(tile=tile, opts=PointOptions(**d.pop("opts")), **d)
 
 
+def _pdal_exe() -> str:
+    exe = Path(sys.executable).parent / "pdal"
+    return str(exe) if exe.exists() else (shutil.which("pdal") or "pdal")
+
+
+def fetch_tile(job: TileJob, cache_dir: Path, attempts: int = 6) -> Path:
+    """Download one buffered tile of points from an EPT/COPC source into a local LAZ file.
+
+    Runs in its own `pdal` process with retries, and writes under a temporary name, so a dropped
+    connection costs one retry, not the build. Later runs reuse the cached file.
+    """
+    assert job.native_epsg, "fetch_tile needs a source CRS"
+    out = cache_dir / f"{job.tile.name}_r{job.res:g}_b{job.buffer:g}.laz"
+    if out.exists():
+        return out
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    crop = job.tile.buffered(job.buffer)
+    pad = (crop[0] - 5, crop[1] - 5, crop[2] + 5, crop[3] + 5)
+    read_bounds = transform_bounds(pad, job.out_epsg, job.native_epsg)
+    part = out.with_name(out.stem + ".part.laz")
+    stages = [
+        reader_stage(job.location, read_bounds, job.opts.ept_resolution, job.opts.ept_requests),
+        {
+            "type": "writers.las",
+            "filename": str(part),
+            "compression": True,
+            "minor_version": 4,
+            "dataformat_id": 6,
+            "a_srs": f"EPSG:{job.native_epsg}",
+        },
+    ]
+    for attempt in range(1, attempts + 1):
+        proc = subprocess.run(
+            [_pdal_exe(), "pipeline", "--stdin"],
+            input=to_json(stages),
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode == 0 and part.exists():
+            part.rename(out)
+            return out
+        err = (proc.stderr or "").strip().splitlines()
+        log.warning(
+            "  download of tile %s failed (attempt %d/%d): %s",
+            job.tile.name,
+            attempt,
+            attempts,
+            err[-1][:200] if err else proc.returncode,
+        )
+        time.sleep(5 * attempt)
+    raise RuntimeError(f"Could not download tile {job.tile.name} after {attempts} attempts")
+
+
 def run_tile_isolated(job: TileJob, attempts: int = 4) -> TileResult:
     """Run one tile in its own Python process, retrying on failure.
 
@@ -286,6 +340,24 @@ def build(cfg: BuildConfig) -> BuildResult:
         )
         for t in tiles
     ]
+    if src.native_epsg:
+        # Phase 1: download each tile's points to a local cache, one tile at a time. Streaming
+        # many tiles in parallel straight into PDAL failed on ordinary home connections.
+        cache = cfg.cache_dir / "points" / src.name / Path(cfg.aoi).stem
+        total = 0
+        for i, job in enumerate(jobs, start=1):
+            path = fetch_tile(job, cache)
+            total += path.stat().st_size
+            log.info(
+                "  points for tile %s: %.0f MB (%d/%d)",
+                job.tile.name,
+                path.stat().st_size / 1e6,
+                i,
+                len(jobs),
+            )
+            jobs[i - 1] = replace(job, location=str(path), native_epsg=None)
+        log.info("Downloaded or reused %.2f GB of points in %s", total / 1e9, cache)
+    # Phase 2: process tiles from local files, in parallel.
     log.info("Processing %d tiles of %g m with %d workers", len(jobs), cfg.tile_size, cfg.workers)
     results: list[TileResult] = []
 

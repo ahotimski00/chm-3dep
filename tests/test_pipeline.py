@@ -18,6 +18,7 @@ def test_reader_choice() -> None:
     assert ept == {
         "type": "readers.ept",
         "filename": "https://x/ept.json",
+        "requests": 4,
         "bounds": "([1, 3], [2, 4])",
         "resolution": 0.5,
     }
