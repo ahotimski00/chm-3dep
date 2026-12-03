@@ -277,3 +277,31 @@ def make_all(build_dir: Path, aoi: Path, out_dir: Path, title: str) -> list[Path
         if pick and (vdir / f"diff_{pick}_10m.tif").exists():
             files.append(difference_map(build_dir, aoi, pick, out_dir / f"diff_{pick}.png"))
     return files
+
+
+def tree_detail(build_dir: Path, out: Path, x: float, y: float, half: float = 100.0) -> Path:
+    """Close-up of the CHM with detected crowns and tree tops around (x, y) in the CHM's CRS."""
+    _style()
+    from rasterio.windows import from_bounds
+
+    b = (x - half, y - half, x + half, y + half)
+    with rasterio.open(build_dir / "chm.tif") as src:
+        win = from_bounds(*b, transform=src.transform)
+        chm = src.read(1, window=win, masked=True).astype("float32").filled(np.nan)
+    tops = gpd.read_file(build_dir / "trees.gpkg", layer="tree_tops", bbox=b)
+    crowns = gpd.read_file(build_dir / "trees.gpkg", layer="crowns", bbox=b)
+    fig, ax = plt.subplots(figsize=(7, 7))
+    ax.imshow(
+        chm, cmap=CANOPY, vmin=0, vmax=45, extent=(b[0], b[2], b[1], b[3]), interpolation="nearest"
+    )
+    crowns.boundary.plot(ax=ax, color=SURFACE, linewidth=0.7)
+    ax.scatter(tops.geometry.x, tops.geometry.y, s=10, color=TEXT, linewidths=0)
+    ax.set_xlim(b[0], b[2])
+    ax.set_ylim(b[1], b[3])
+    ax.set_axis_off()
+    ax.set_title(f"Tree tops and crowns, {2 * half:.0f} m square ({len(tops)} tops)", pad=8)
+    ax.plot([b[0] + 10, b[0] + 60], [b[1] + 10, b[1] + 10], color=TEXT, linewidth=2)
+    ax.text(b[0] + 35, b[1] + 13, "50 m", ha="center", va="bottom", fontsize=9, color=TEXT)
+    fig.savefig(out, dpi=150, bbox_inches="tight")
+    plt.close(fig)
+    return out
