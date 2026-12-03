@@ -8,11 +8,12 @@ from __future__ import annotations
 
 import json
 import logging
-import multiprocessing
 import platform
+import subprocess
+import sys
 import time
 import urllib.request
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -174,8 +175,12 @@ class TileResult:
     seconds: float
 
 
-def run_tile(job: TileJob, attempts: int = 2) -> TileResult:
-    """Run the PDAL pipeline for one tile, reusing earlier outputs when they exist."""
+def run_tile(job: TileJob) -> TileResult:
+    """Run the PDAL pipeline for one tile, reusing earlier outputs when they exist.
+
+    Rasters are written under temporary names and renamed at the end, so an interrupted run
+    never leaves a half-written tile that a rerun would mistake for a finished one.
+    """
     t = job.tile
     chm = f"{job.tile_dir}/{t.name}_chm.tif"
     dtm = f"{job.tile_dir}/{t.name}_dtm.tif"
@@ -187,19 +192,61 @@ def run_tile(job: TileJob, attempts: int = 2) -> TileResult:
         # A few extra meters so reprojection rounding never trims the crop window.
         pad = (crop[0] - 5, crop[1] - 5, crop[2] + 5, crop[3] + 5)
         read_bounds = transform_bounds(pad, job.out_epsg, job.native_epsg)
+    tmp_chm, tmp_dtm = chm + ".part.tif", dtm + ".part.tif"
     stages = tile_pipeline(
-        job.location, job.out_epsg, crop, t.bounds, job.res, chm, dtm, job.opts, read_bounds
+        job.location,
+        job.out_epsg,
+        crop,
+        t.bounds,
+        job.res,
+        tmp_chm,
+        tmp_dtm,
+        job.opts,
+        read_bounds,
     )
     start = time.time()
+    n = pdal.Pipeline(to_json(stages)).execute()
+    Path(tmp_dtm).rename(dtm)
+    Path(tmp_chm).rename(chm)
+    return TileResult(t.name, chm, dtm, int(n), time.time() - start)
+
+
+def _job_to_json(job: TileJob) -> str:
+    return json.dumps(asdict(job))
+
+
+def _job_from_json(text: str) -> TileJob:
+    d = json.loads(text)
+    t = d.pop("tile")
+    tile = Tile(t["col"], t["row"], tuple(t["bounds"]))
+    return TileJob(tile=tile, opts=PointOptions(**d.pop("opts")), **d)
+
+
+def run_tile_isolated(job: TileJob, attempts: int = 4) -> TileResult:
+    """Run one tile in its own Python process, retrying on failure.
+
+    PDAL's EPT reader can abort the whole process (not raise) when an HTTP request fails, so
+    each tile gets a separate process that can die without taking the build down.
+    """
     for attempt in range(1, attempts + 1):
-        try:
-            n = pdal.Pipeline(to_json(stages)).execute()
-            return TileResult(t.name, chm, dtm, int(n), time.time() - start)
-        except RuntimeError:
-            if attempt == attempts:
-                raise
-            time.sleep(5)  # transient network errors are the usual cause
-    raise AssertionError("unreachable")
+        proc = subprocess.run(
+            [sys.executable, "-m", "chm3dep.build"],
+            input=_job_to_json(job),
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode == 0:
+            return TileResult(**json.loads(proc.stdout.strip().splitlines()[-1]))
+        err = (proc.stderr or "").strip().splitlines()
+        log.warning(
+            "  tile %s failed (attempt %d/%d): %s",
+            job.tile.name,
+            attempt,
+            attempts,
+            err[-1] if err else proc.returncode,
+        )
+        time.sleep(5 * attempt)  # transient network errors are the usual cause
+    raise RuntimeError(f"Tile {job.tile.name} failed {attempts} times")
 
 
 def _mosaic(paths: list[str], band: int, bounds: Bounds, res: float) -> tuple[np.ndarray, Affine]:
@@ -241,29 +288,27 @@ def build(cfg: BuildConfig) -> BuildResult:
     ]
     log.info("Processing %d tiles of %g m with %d workers", len(jobs), cfg.tile_size, cfg.workers)
     results: list[TileResult] = []
+
+    def report(r: TileResult) -> None:
+        results.append(r)
+        log.info(
+            "  tile %s: %s points in %.0f s (%d/%d)",
+            r.name,
+            "cached" if r.points < 0 else f"{r.points:,}",
+            r.seconds,
+            len(results),
+            len(jobs),
+        )
+
     if cfg.workers > 1 and len(jobs) > 1:
-        ctx = multiprocessing.get_context("spawn")
-        with ProcessPoolExecutor(max_workers=cfg.workers, mp_context=ctx) as pool:
-            for r in pool.map(run_tile, jobs):
-                results.append(r)
-                log.info(
-                    "  tile %s: %s points in %.0f s (%d/%d)",
-                    r.name,
-                    "cached" if r.points < 0 else f"{r.points:,}",
-                    r.seconds,
-                    len(results),
-                    len(jobs),
-                )
+        with ThreadPoolExecutor(max_workers=cfg.workers) as pool:
+            futures = [pool.submit(run_tile_isolated, job) for job in jobs]
+            for fut in as_completed(futures):
+                report(fut.result())
     else:
         for job in jobs:
-            r = run_tile(job)
-            results.append(r)
-            log.info(
-                "  tile %s: %s points in %.0f s",
-                r.name,
-                "cached" if r.points < 0 else f"{r.points:,}",
-                r.seconds,
-            )
+            report(run_tile(job))
+    results.sort(key=lambda r: r.name)
 
     grid = snap_bounds(aoi_utm.bounds, cfg.res)
     chm_paths = [r.chm for r in results]
@@ -423,3 +468,13 @@ def build(cfg: BuildConfig) -> BuildResult:
         tile_dir.rmdir()
     log.info("Done in %.0f s: %s", time.time() - t0, out_dir)
     return BuildResult(out_dir, files, summary)
+
+
+def _worker_main() -> None:
+    """Entry point for `python -m chm3dep.build`: read a TileJob as JSON on stdin, run it."""
+    result = run_tile(_job_from_json(sys.stdin.read()))
+    print(json.dumps(asdict(result)))
+
+
+if __name__ == "__main__":
+    _worker_main()

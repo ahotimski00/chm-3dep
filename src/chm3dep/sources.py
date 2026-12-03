@@ -155,6 +155,14 @@ def match_workunit(
     def norm(s: str) -> str:
         return re.sub(r"[^a-z0-9]", "", s.lower())
 
+    def core(s: str) -> str:
+        """Project name without wrappers, years and delivery codes."""
+        s = re.sub(r"^USGS_LPC_", "", s, flags=re.IGNORECASE)
+        s = re.sub(r"_LAS_\d{4}$", "", s, flags=re.IGNORECASE)
+        s = re.sub(r"_[A-Z]\d{2}$", "", s)
+        s = re.sub(r"_(?:19|20)\d{2}(?=_|$)", "", s)
+        return norm(s)
+
     target = norm(source_name)
     for wu in workunits:
         if norm(str(wu.get("workunit", ""))) == target:
@@ -165,6 +173,11 @@ def match_workunit(
         w = norm(str(wu.get("workunit", "")))
         if w and (w in target or target in w):
             return wu
-    year = year_from_name(source_name)
+    # Same project, different year label ('USGS_LPC_VA_Shenandoah_2013_LAS_2015' is WESM's
+    # 'VA_Shenandoah_2014'): match on the core name and take the closest year.
+    year = year_from_name(source_name) or 0
+    same_core = [wu for wu in workunits if core(str(wu.get("workunit", ""))) == core(source_name)]
+    if same_core:
+        return min(same_core, key=lambda wu: abs(int(str(wu.get("collect_start", "0"))[:4]) - year))
     same_year = [wu for wu in workunits if str(wu.get("collect_start", ""))[:4] == str(year)]
     return same_year[0] if len(same_year) == 1 else None

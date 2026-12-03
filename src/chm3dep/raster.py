@@ -94,9 +94,7 @@ def block_reduce(
     ph, pw = (-h) % factor, (-w) % factor
     a = np.pad(arr, ((0, ph), (0, pw)), constant_values=np.nan)
     nby, nbx = a.shape[0] // factor, a.shape[1] // factor
-    blocks = (
-        a.reshape(nby, factor, nbx, factor).swapaxes(1, 2).reshape(nby, nbx, factor * factor)
-    )
+    blocks = a.reshape(nby, factor, nbx, factor).swapaxes(1, 2).reshape(nby, nbx, factor * factor)
     valid = np.isfinite(blocks).mean(axis=2)
     with warnings.catch_warnings():  # all-NaN blocks are expected outside the AOI
         warnings.simplefilter("ignore", category=RuntimeWarning)

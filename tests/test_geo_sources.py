@@ -80,7 +80,9 @@ def test_match_workunit_handles_name_variants() -> None:
     wus = [
         {"workunit": "VA_WV_SHENANDOAHVALLEY_2011", "collect_start": "2011-03-01"},
         {"workunit": "VA_NShenandoah_1_2020", "collect_start": "2020-11-29"},
+        {"workunit": "VA_Shenandoah_2014", "collect_start": "2014-01-18"},
     ]
     assert match_workunit("VA_NShenandoah_1_2020", wus) == wus[1]
     assert match_workunit("VA-WV_ShenandoahValley_2011", wus) == wus[0]
+    assert match_workunit("USGS_LPC_VA_Shenandoah_2013_LAS_2015", wus) == wus[2]
     assert match_workunit("Unrelated_1999", wus) is None

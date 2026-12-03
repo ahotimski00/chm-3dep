@@ -78,3 +78,20 @@ def test_outlier_filter_can_be_skipped() -> None:
 def test_grid_shape() -> None:
     assert grid_shape((0, 0, 1000, 500), 1.0) == (1000, 500)
     assert grid_shape((0, 0, 1000, 500), 2.0) == (500, 250)
+
+
+def test_tile_job_round_trips_through_json() -> None:
+    from chm3dep.build import TileJob, _job_from_json, _job_to_json
+    from chm3dep.geo import Tile
+
+    job = TileJob(
+        Tile(1, 2, (0.0, 0.0, 10.0, 10.0)),
+        "x/ept.json",
+        3857,
+        6346,
+        20.0,
+        1.0,
+        PointOptions(hag="nn", ept_resolution=0.5),
+        "/tmp/t",
+    )
+    assert _job_from_json(_job_to_json(job)) == job
