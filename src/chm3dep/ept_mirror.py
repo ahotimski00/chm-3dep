@@ -29,6 +29,12 @@ from .geo import Bounds
 log = logging.getLogger(__name__)
 
 Key = tuple[int, int, int, int]  # depth, x, y, z
+# Measured on VA_NShenandoah_1_2020 (QL2): 1.00 GB for 165.7 million points in LAZ nodes.
+BYTES_PER_POINT = 6.0
+
+
+class MirrorTooLarge(RuntimeError):
+    """The nodes under the AOI add up to more than the allowed download."""
 
 
 def _session(pool: int) -> requests.Session:
@@ -104,8 +110,16 @@ def _write_atomic(path: Path, data: bytes) -> None:
     tmp.rename(path)
 
 
-def mirror(url: str, bounds: Bounds, dest: Path, workers: int = 4) -> MirrorResult:
-    """Mirror every EPT node overlapping `bounds` (in the dataset's CRS) into `dest`."""
+def mirror(
+    url: str, bounds: Bounds, dest: Path, workers: int = 4, max_bytes: float | None = None
+) -> MirrorResult:
+    """Mirror every EPT node overlapping `bounds` (in the dataset's CRS) into `dest`.
+
+    The hierarchy files (a few KB each) list every node's point count, so the download size is
+    known before any point data moves; `max_bytes` stops the mirror there if it is too big.
+    Whole nodes are copied, including the parts of coarse nodes that reach past the AOI, so the
+    download is larger than the AOI's own share of points.
+    """
     base = url.rsplit("/", 1)[0]
     session = _session(workers)
     dest.mkdir(parents=True, exist_ok=True)
@@ -143,6 +157,12 @@ def mirror(url: str, bounds: Bounds, dest: Path, workers: int = 4) -> MirrorResu
         return len(data)
 
     keys = sorted(wanted)
+    est = sum(wanted.values()) * BYTES_PER_POINT
+    if max_bytes is not None and est > max_bytes:
+        raise MirrorTooLarge(
+            f"{len(keys)} EPT nodes, about {est / 1e9:.1f} GB, are needed for this AOI "
+            f"(limit {max_bytes / 1e9:.1f} GB)."
+        )
     log.info(
         "EPT mirror: %d nodes (%s points) overlap the AOI", len(keys), f"{sum(wanted.values()):,}"
     )

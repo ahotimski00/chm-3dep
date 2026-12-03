@@ -26,7 +26,7 @@ from rasterio.features import rasterize
 from rasterio.merge import merge
 
 from . import __version__
-from .ept_mirror import mirror
+from .ept_mirror import MirrorTooLarge, mirror
 from .geo import (
     WGS84,
     Bounds,
@@ -297,7 +297,13 @@ def build(cfg: BuildConfig) -> BuildResult:
         native = transform_bounds(
             (b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad), epsg, src.native_epsg
         )
-        m = mirror(src.location, native, cache, workers=cfg.download_workers)
+        limit = None if cfg.assume_yes else cfg.max_download_gb * 1e9
+        try:
+            m = mirror(src.location, native, cache, workers=cfg.download_workers, max_bytes=limit)
+        except MirrorTooLarge as e:
+            raise DownloadTooLarge(
+                f"{e} Use a smaller AOI, thin with --ept-resolution, or pass --yes."
+            ) from e
         log.info(
             "Local EPT mirror: %d nodes, %s points, %.2f GB (%.2f GB new)",
             m.nodes,

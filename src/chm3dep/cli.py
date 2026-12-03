@@ -164,6 +164,29 @@ def cmd_change(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_stac(args: argparse.Namespace) -> int:
+    from .stac import build_catalog
+
+    builds = {}
+    for spec in args.item:
+        item_id, _, path = spec.partition("=")
+        builds[item_id] = Path(path)
+    print(build_catalog(builds, Path(args.out), args.id, args.description))
+    return 0
+
+
+def cmd_web(args: argparse.Namespace) -> int:
+    from .web import export_boundary, export_web_chm, export_web_classes
+
+    out = Path(args.out)
+    print(export_web_chm(Path(args.build) / "chm.tif", out / "chm_3857.tif", args.res))
+    print(export_boundary(Path(args.aoi), out / "boundary.geojson"))
+    if args.change:
+        change_tif = Path(args.change) / "change_class.tif"
+        print(export_web_classes(change_tif, out / "change_3857.tif", nodata=0))
+    return 0
+
+
 def cmd_build(args: argparse.Namespace) -> int:
     from .build import BuildConfig, DownloadTooLarge, build
 
@@ -273,6 +296,23 @@ def make_parser() -> argparse.ArgumentParser:
     c.add_argument("--loss", type=float, default=5.0, help="drop in meters that counts as loss")
     c.add_argument("--gain", type=float, default=5.0, help="rise in meters that counts as gain")
     c.set_defaults(func=cmd_change)
+
+    sc = sub.add_parser("stac", help="write a STAC collection describing build outputs")
+    sc.add_argument(
+        "--item", action="append", required=True, help="ITEM_ID=BUILD_FOLDER (repeatable)"
+    )
+    sc.add_argument("--out", default="outputs/stac", help="catalog folder")
+    sc.add_argument("--id", default="chm-3dep", help="collection id")
+    sc.add_argument("--description", default="Canopy height models from USGS 3DEP lidar.")
+    sc.set_defaults(func=cmd_stac)
+
+    w = sub.add_parser("web", help="export small Web Mercator COGs for the static map")
+    w.add_argument("--build", required=True, help="output folder of `chm build`")
+    w.add_argument("--aoi", required=True, help="AOI polygon file")
+    w.add_argument("--change", help="output folder of `chm change` (optional)")
+    w.add_argument("--out", default="docs/data", help="folder served with the web map")
+    w.add_argument("--res", type=float, default=1.25, help="cell size in EPSG:3857 units")
+    w.set_defaults(func=cmd_web)
 
     b = sub.add_parser("build", help="build a CHM and structure products for an AOI")
     b.add_argument("--aoi", required=True, help="AOI polygon file")

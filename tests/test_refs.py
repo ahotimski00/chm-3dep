@@ -43,3 +43,25 @@ def test_meta_v2_is_readable() -> None:
 
     with rasterio.Env(**HTTP_ENV), rasterio.open(meta_urls("meta_v2", SCBI)[0]) as src:
         assert src.crs.to_epsg() == 3857 and src.dtypes[0] == "uint8"
+
+
+def test_ept_node_bounds_and_keys() -> None:
+    from chm3dep.ept_mirror import node_bounds, parse_key
+
+    cube = (0.0, 0.0, 0.0, 800.0, 800.0, 800.0)
+    assert node_bounds((0, 0, 0, 0), cube) == (0.0, 0.0, 800.0, 800.0)
+    assert node_bounds((1, 1, 0, 1), cube) == (400.0, 0.0, 800.0, 400.0)
+    assert node_bounds(parse_key("3-7-7-0"), cube) == (700.0, 700.0, 800.0, 800.0)
+
+
+def test_stac_item_from_sample_build(sample_build, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    import json
+
+    from chm3dep.stac import build_catalog
+
+    out = build_catalog({"test-2020": sample_build.out_dir}, tmp_path / "stac", "t", "test")
+    coll = json.loads(out.read_text())
+    item = json.loads((tmp_path / "stac" / "test-2020" / "test-2020.json").read_text())
+    assert coll["type"] == "Collection" and item["properties"]["proj:code"] == "EPSG:6346"
+    assert item["assets"]["chm"]["href"].endswith("chm.tif")
+    assert not item["assets"]["chm"]["href"].startswith("/")  # relative, portable
