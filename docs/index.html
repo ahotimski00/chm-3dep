@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SCBI Canopy Height</title>
+<meta name="description" content="Canopy height model of the Smithsonian Conservation Biology Institute property from USGS 3DEP lidar, read straight from Cloud-Optimized GeoTIFFs.">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/ol@10.3.1/ol.css">
+<style>
+  :root {
+    --surface: #fcfcfb;
+    --panel: rgba(252, 252, 251, 0.94);
+    --text: #0b0b0b;
+    --text-2: #52514e;
+    --line: #e4e3df;
+    --accent: #2a78d6;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --surface: #1a1a19;
+      --panel: rgba(26, 26, 25, 0.94);
+      --text: #f0efec;
+      --text-2: #c3c2b7;
+      --line: #383835;
+      --accent: #3987e5;
+      color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --surface: #1a1a19;
+    --panel: rgba(26, 26, 25, 0.94);
+    --text: #f0efec;
+    --text-2: #c3c2b7;
+    --line: #383835;
+    --accent: #3987e5;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  .ol-zoom { left: auto; right: 0.5em; top: 0.5em; }
+  html, body { margin: 0; height: 100%; background: var(--surface); color: var(--text);
+    font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  #map { position: absolute; inset: 0; }
+  .panel { position: absolute; top: 16px; left: 16px; width: min(320px, calc(100% - 32px));
+    background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+    padding: 14px 16px; box-shadow: 0 2px 12px rgba(0,0,0,0.12); z-index: 2; }
+  h1 { font-size: 16px; margin: 0 0 2px; }
+  .sub { color: var(--text-2); font-size: 12px; margin: 0 0 10px; }
+  .row { display: flex; gap: 8px; align-items: center; margin: 8px 0; flex-wrap: wrap; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .seg button { border: 0; background: transparent; color: var(--text); padding: 6px 10px;
+    font: inherit; cursor: pointer; }
+  .seg button[aria-pressed="true"] { background: var(--accent); color: #fff; }
+  label { color: var(--text-2); font-size: 12px; }
+  input[type="range"] { flex: 1; min-width: 120px; accent-color: var(--accent); }
+  .legend { margin-top: 6px; }
+  .ramp { height: 10px; border-radius: 3px;
+    background: linear-gradient(90deg, #f3f6ec, #cfe3b4, #93c47d, #4f9a5a, #226b3d, #0b3d23); }
+  .ticks { display: flex; justify-content: space-between; color: var(--text-2); font-size: 11px; }
+  .keys { display: grid; grid-template-columns: 14px 1fr; gap: 4px 8px; font-size: 12px; }
+  .sw { width: 14px; height: 14px; border-radius: 3px; border: 1px solid var(--line); }
+  .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 10px; }
+  .stat { border-top: 1px solid var(--line); padding-top: 6px; }
+  .stat b { display: block; font-size: 18px; font-weight: 600; }
+  .stat span { color: var(--text-2); font-size: 11px; }
+  #readout { position: absolute; right: 16px; bottom: 28px; z-index: 2; background: var(--panel);
+    border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; font-size: 13px;
+    min-width: 150px; }
+  .credit { color: var(--text-2); font-size: 11px; margin-top: 10px; }
+  .credit a { color: var(--text-2); }
+  details summary { cursor: pointer; color: var(--text-2); font-size: 12px; }
+  @media (max-width: 520px) {
+    .panel { top: auto; bottom: 16px; max-height: 55vh; overflow: auto; }
+    #readout { top: 16px; bottom: auto; }
+  }
+</style>
+</head>
+<body>
+<div id="map" role="application" aria-label="Map of canopy height"></div>
+
+<section class="panel" aria-labelledby="title">
+  <h1 id="title">Canopy height, SCBI</h1>
+  <p class="sub" id="subtitle">USGS 3DEP lidar, 1 m cells</p>
+
+  <div class="row seg" role="group" aria-label="Layer">
+    <button type="button" data-layer="chm" aria-pressed="true">Height</button>
+    <button type="button" data-layer="change" aria-pressed="false" id="changeBtn" hidden>Change</button>
+    <button type="button" data-layer="none" aria-pressed="false">Imagery</button>
+  </div>
+
+  <div class="row">
+    <label for="opacity">Opacity</label>
+    <input id="opacity" type="range" min="0" max="1" step="0.05" value="0.85">
+  </div>
+
+  <div class="legend" id="legendChm">
+    <div class="ramp" aria-hidden="true"></div>
+    <div class="ticks"><span>0 m</span><span>15</span><span>30</span><span>45+</span></div>
+  </div>
+  <div class="legend keys" id="legendChange" hidden>
+    <span class="sw" style="background:#e34948"></span><span>Canopy loss (drop over 5 m)</span>
+    <span class="sw" style="background:#2a78d6"></span><span>New canopy (rise over 5 m from open)</span>
+    <span class="sw" style="background:#86b6ef"></span><span>Growth (rise over 5 m in canopy)</span>
+    <span class="sw" style="background:#f0efec"></span><span>No clear change</span>
+  </div>
+
+  <div class="stats" id="stats"></div>
+
+  <details>
+    <summary>About this map</summary>
+    <p class="credit">Heights come from the 3DEP point cloud after removing noise and
+      normalizing every point to the ground. The flight was leaf-off, so canopy cover in
+      deciduous stands reads low; heights hold up well. Buildings and the NEON tower are
+      set to 0 m.</p>
+  </details>
+  <p class="credit">Lidar: <a href="https://www.usgs.gov/3d-elevation-program">USGS 3DEP</a> (public domain).
+    Imagery: <a href="https://basemap.nationalmap.gov">USGS The National Map</a>.
+    Boundary: PAD-US. Code: MIT.</p>
+</section>
+
+<div id="readout" aria-live="polite">Hover the map for height</div>
+
+<script src="https://cdn.jsdelivr.net/npm/geotiff@2.1.3/dist-browser/geotiff.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/ol@10.3.1/dist/ol.js"></script>
+<script>
+(async function () {
+  const STEP = 0.25; // meters per stored unit in chm_3857.tif
+  const canopyRamp = [
+    "interpolate", ["linear"], ["*", ["band", 1], 255 * STEP],
+    0, [243, 246, 236, 1], 9, [207, 227, 180, 1], 18, [147, 196, 125, 1],
+    27, [79, 154, 90, 1], 36, [34, 107, 61, 1], 45, [11, 61, 35, 1]
+  ];
+
+  const imagery = new ol.layer.Tile({
+    source: new ol.source.XYZ({
+      url: "https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}",
+      maxZoom: 16,
+      attributions: "USGS The National Map"
+    })
+  });
+
+  // normalize: false keeps raw byte values; the style scales them back to meters.
+  const chmSource = new ol.source.GeoTIFF({ sources: [{ url: "data/chm_3857.tif", nodata: 255 }], normalize: true });
+  const chm = new ol.layer.WebGLTile({
+    source: chmSource,
+    opacity: 0.85,
+    style: { color: ["case", ["==", ["band", 2], 0], [0, 0, 0, 0], canopyRamp] }
+  });
+
+  let change = null;
+  const hasChange = await fetch("data/change_3857.tif", { method: "HEAD" }).then(r => r.ok).catch(() => false);
+  if (hasChange) {
+    change = new ol.layer.WebGLTile({
+      visible: false,
+      opacity: 0.85,
+      source: new ol.source.GeoTIFF({ sources: [{ url: "data/change_3857.tif", nodata: 0 }], normalize: false }),
+      style: { color: ["match", ["band", 1],
+        1, [240, 239, 236, 0.55], 2, [227, 73, 72, 1], 3, [42, 120, 214, 1], 4, [134, 182, 239, 1],
+        [0, 0, 0, 0]] }
+    });
+    document.getElementById("changeBtn").hidden = false;
+  }
+
+  const boundary = new ol.layer.Vector({
+    source: new ol.source.Vector({ url: "data/boundary.geojson", format: new ol.format.GeoJSON() }),
+    style: new ol.style.Style({ stroke: new ol.style.Stroke({ color: "#fcfcfb", width: 2 }) })
+  });
+
+  const layers = [imagery, chm];
+  if (change) layers.push(change);
+  layers.push(boundary);
+  const map = new ol.Map({
+    target: "map",
+    layers,
+    view: chmSource.getView().then(v => ({ ...v, maxZoom: 20 })),
+    controls: ol.control.defaults.defaults({ attributionOptions: { collapsible: true } })
+      .extend([new ol.control.ScaleLine()])
+  });
+
+  window.chmMap = map; // handy in the browser console
+
+  // Layer switcher
+  const buttons = document.querySelectorAll("[data-layer]");
+  function show(which) {
+    chm.setVisible(which === "chm");
+    if (change) change.setVisible(which === "change");
+    buttons.forEach(b => b.setAttribute("aria-pressed", String(b.dataset.layer === which)));
+    document.getElementById("legendChm").hidden = which !== "chm";
+    document.getElementById("legendChange").hidden = which !== "change";
+  }
+  buttons.forEach(b => b.addEventListener("click", () => show(b.dataset.layer)));
+  document.getElementById("opacity").addEventListener("input", e => {
+    chm.setOpacity(+e.target.value);
+    if (change) change.setOpacity(+e.target.value);
+  });
+
+  // Height readout under the pointer
+  const readout = document.getElementById("readout");
+  const names = { 1: "no clear change", 2: "canopy loss", 3: "new canopy", 4: "growth" };
+  map.on("pointermove", evt => {
+    if (evt.dragging) return;
+    if (change && change.getVisible()) {
+      const d = change.getData(evt.pixel);
+      readout.textContent = d && d[0] ? `Change: ${names[d[0]] || "none"}` : "Outside the property";
+      return;
+    }
+    const d = chm.getData(evt.pixel);
+    if (d && d[1] !== 0) {
+      readout.textContent = `Canopy height: ${(d[0] * STEP).toFixed(1)} m`;
+    } else {
+      readout.textContent = "Outside the property";
+    }
+  });
+
+  // Headline numbers
+  try {
+    const s = await fetch("data/summary.json").then(r => r.json());
+    const st = s.stats;
+    const w = s.wesm || {};
+    if (w.collect_start) {
+      document.getElementById("subtitle").textContent =
+        `USGS 3DEP lidar flown ${w.collect_start} to ${w.collect_end}, ${s.resolution_m} m cells`;
+    }
+    const items = [
+      [`${Math.round(st.canopy_cover_pct)}%`, "canopy cover (over 2 m)"],
+      [`${st.canopy_mean_height_m.toFixed(1)} m`, "mean canopy height"],
+      [`${st.p95_height_m.toFixed(1)} m`, "95th percentile height"],
+      [`${Math.round(st.area_ha).toLocaleString()} ha`, "area mapped"]
+    ];
+    document.getElementById("stats").innerHTML = items
+      .map(([v, l]) => `<div class="stat"><b>${v}</b><span>${l}</span></div>`).join("");
+  } catch (e) { /* the map still works without the numbers */ }
+})();
+</script>
+</body>
+</html>

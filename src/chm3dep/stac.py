@@ -2,8 +2,8 @@
 
 STAC (SpatioTemporal Asset Catalog) is a JSON standard that describes geospatial files: where
 they are, what area and dates they cover, their projection, and what each file is. A catalog
-makes the outputs searchable by tools such as pystac, QGIS, and STAC browsers, and gives the
-Restoration Ecology Assistant a standard way to find a site's canopy layers.
+makes the outputs searchable by tools such as pystac, QGIS, and STAC browsers, and gives other
+software a standard way to find a site's canopy layers.
 """
 
 from __future__ import annotations

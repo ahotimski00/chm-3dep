@@ -181,6 +181,16 @@ def cmd_web(args: argparse.Namespace) -> int:
     out = Path(args.out)
     print(export_web_chm(Path(args.build) / "chm.tif", out / "chm_3857.tif", args.res))
     print(export_boundary(Path(args.aoi), out / "boundary.geojson"))
+    summary = json.loads((Path(args.build) / "summary.json").read_text())
+    viewer = {
+        "stats": summary["stats"],
+        "source": summary["source"]["name"],
+        "wesm": summary["source"].get("wesm"),
+        "resolution_m": summary["resolution_m"],
+    }
+    if args.change:
+        viewer["change"] = json.loads((Path(args.change) / "change.json").read_text())
+    (out / "summary.json").write_text(json.dumps(viewer, indent=2, default=str))
     if args.change:
         change_tif = Path(args.change) / "change_class.tif"
         print(export_web_classes(change_tif, out / "change_3857.tif", nodata=0))
