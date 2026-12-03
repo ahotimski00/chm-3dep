@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "chm3dep"
+version = "0.1.0"
+description = "Canopy height models and forest structure summaries from USGS 3DEP lidar with PDAL"
+authors = [{ name = "Al Hotimski" }]
+license = "MIT"
+readme = "README.md"
+requires-python = ">=3.11"
+# Geospatial dependencies (PDAL, GDAL, rasterio, geopandas) come from conda-forge via
+# environment.yml, because PDAL is not installable with pip.
+dependencies = []
+
+[project.scripts]
+chm = "chm3dep.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["network: needs internet access (deselect with -m 'not network')"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.mypy]
+python_version = "3.12"
+ignore_missing_imports = true

@@ -1,0 +1,38 @@
+# Conda environment for chm-3dep.
+# Create it inside the repository (keeps everything out of your base install):
+#   CONDA_PKGS_DIRS="$PWD/.conda/pkgs" conda env create -p .conda/env -f environment.yml
+#   .conda/env/bin/python -m pip install --no-build-isolation --no-deps -e .
+name: chm-3dep
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.12
+  # Point cloud processing
+  - pdal>=2.8
+  - python-pdal>=3.4
+  # Rasters and vectors
+  - gdal>=3.9
+  - rasterio>=1.4
+  - rioxarray>=0.17
+  - xarray
+  - geopandas>=1.0
+  - shapely>=2.0
+  - pyproj
+  - pyogrio
+  # Numerics and image processing (pit filling, tree tops, crowns)
+  - numpy
+  - scipy
+  - scikit-image
+  - pandas
+  - pyarrow
+  # Figures, HTTP, metadata
+  - matplotlib
+  - requests
+  - pystac
+  # Development
+  - pytest
+  - ruff
+  - mypy
+  - pip
+  - setuptools>=77

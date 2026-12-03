@@ -1,0 +1,18 @@
+# Project-local conda environment and package cache
+.conda/
+
+# Downloaded inputs and generated products (rebuilt by the pipeline)
+data/
+outputs/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# OS and GDAL sidecars
+.DS_Store
+*.aux.xml
