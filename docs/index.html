@@ -71,8 +71,9 @@
   .credit a { color: var(--text-2); }
   details summary { cursor: pointer; color: var(--text-2); font-size: 12px; }
   @media (max-width: 520px) {
-    .panel { top: auto; bottom: 16px; max-height: 55vh; overflow: auto; }
-    #readout { top: 16px; bottom: auto; }
+    .panel { top: auto; bottom: 16px; max-height: 45vh; overflow: auto; padding: 10px 12px; }
+    .stats { display: none; }
+    #readout { top: 16px; left: 16px; right: auto; bottom: auto; }
   }
 </style>
 </head>
@@ -197,8 +198,9 @@
 
   // Height readout under the pointer
   const readout = document.getElementById("readout");
+  if (matchMedia("(hover: none)").matches) readout.textContent = "Tap the map for height";
   const names = { 1: "no clear change", 2: "canopy loss", 3: "new canopy", 4: "growth" };
-  map.on("pointermove", evt => {
+  function readAt(evt) {
     if (evt.dragging) return;
     if (change && change.getVisible()) {
       const d = change.getData(evt.pixel);
@@ -211,7 +213,9 @@
     } else {
       readout.textContent = "Outside the property";
     }
-  });
+  }
+  map.on("pointermove", readAt);
+  map.on("singleclick", readAt);
 
   // Headline numbers
   try {
