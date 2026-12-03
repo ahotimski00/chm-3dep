@@ -155,9 +155,11 @@
     change = new ol.layer.WebGLTile({
       visible: false,
       opacity: 0.85,
-      source: new ol.source.GeoTIFF({ sources: [{ url: "data/change_3857.tif", nodata: 0 }], normalize: false }),
+      // Class codes must not be blended between cells, so no interpolation.
+      source: new ol.source.GeoTIFF({ sources: [{ url: "data/change_3857.tif", nodata: 0 }],
+        normalize: false, interpolate: false }),
       style: { color: ["match", ["band", 1],
-        1, [240, 239, 236, 0.55], 2, [227, 73, 72, 1], 3, [42, 120, 214, 1], 4, [134, 182, 239, 1],
+        1, [240, 239, 236, 0.35], 2, [227, 73, 72, 1], 3, [42, 120, 214, 1], 4, [134, 182, 239, 1],
         [0, 0, 0, 0]] }
     });
     document.getElementById("changeBtn").hidden = false;

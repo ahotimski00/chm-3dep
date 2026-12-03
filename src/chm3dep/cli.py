@@ -136,6 +136,7 @@ def cmd_change(args: argparse.Namespace) -> int:
         args.res,
         args.loss,
         args.gain,
+        args.min_patch,
     )
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -302,9 +303,17 @@ def make_parser() -> argparse.ArgumentParser:
     c.add_argument("--before", required=True, help="earlier build folder")
     c.add_argument("--after", required=True, help="later build folder")
     c.add_argument("--out", required=True, help="output folder")
-    c.add_argument("--res", type=float, help="comparison cell size (default: the coarser CHM)")
+    c.add_argument(
+        "--res", type=float, default=5.0, help="comparison cell size in meters (default 5)"
+    )
     c.add_argument("--loss", type=float, default=5.0, help="drop in meters that counts as loss")
     c.add_argument("--gain", type=float, default=5.0, help="rise in meters that counts as gain")
+    c.add_argument(
+        "--min-patch",
+        type=float,
+        default=200.0,
+        help="smallest change patch to keep, in square meters (minimum mapping unit)",
+    )
     c.set_defaults(func=cmd_change)
 
     sc = sub.add_parser("stac", help="write a STAC collection describing build outputs")

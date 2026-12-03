@@ -42,3 +42,13 @@ def test_change_classes() -> None:
     after = np.array([[2, 21, 8, 27, 10]], dtype="float32")
     # loss, stable, gain (new canopy), growth, no data
     assert classify(before, after).tolist() == [[2, 1, 3, 4, 0]]
+
+
+def test_small_change_patches_are_dropped() -> None:
+    from chm3dep.change import remove_small_patches
+
+    cls = np.ones((10, 10), dtype="uint8")
+    cls[1, 1] = 2  # a single speckle of "loss"
+    cls[5:8, 5:8] = 2  # a 9-cell patch of loss
+    out = remove_small_patches(cls, min_cells=4)
+    assert out[1, 1] == 1 and (out[5:8, 5:8] == 2).all()

@@ -14,6 +14,7 @@ from dataclasses import dataclass
 import numpy as np
 from affine import Affine
 from rasterio.enums import Resampling
+from scipy import ndimage
 
 from .raster import read_band
 from .refs import Grid, warp_array
@@ -85,21 +86,45 @@ def classify(
     return out
 
 
+def remove_small_patches(classes: np.ndarray, min_cells: int) -> np.ndarray:
+    """Turn change patches (classes 2 to 4) smaller than `min_cells` back into 'stable'.
+
+    A minimum mapping unit: single cells of loss or gain are mostly crown tops that one survey
+    hit and the other missed, not real change.
+    """
+    if min_cells <= 1:
+        return classes
+    out = classes.copy()
+    for k in (2, 3, 4):
+        labels, n = ndimage.label(classes == k, structure=np.ones((3, 3)))
+        if n == 0:
+            continue
+        sizes = np.bincount(labels.ravel())
+        small = sizes < min_cells
+        small[0] = False
+        out[small[labels]] = 1
+    return out
+
+
 def change(
     before_path: str,
     after_path: str,
     res: float | None = None,
     loss_threshold: float = 5.0,
     gain_threshold: float = 5.0,
+    min_patch_m2: float = 0.0,
 ) -> ChangeResult:
     before, after, grid = load_pair(before_path, after_path, res)
     diff = after - before
     classes = classify(before, after, loss_threshold, gain_threshold)
+    cell_m2 = grid.transform.a * grid.transform.a
+    classes = remove_small_patches(classes, int(np.ceil(min_patch_m2 / cell_m2)))
     cell_ha = grid.transform.a * grid.transform.a / 1e4
     both = classes > 0
     stable_closed = (classes == 1) & (before >= 15) & (after >= 15)
     summary = {
         "resolution_m": float(grid.transform.a),
+        "min_patch_m2": float(min_patch_m2),
         "mean_change_m": float(np.nanmean(diff)),
         "median_change_stable_closed_canopy_m": float(np.nanmedian(diff[stable_closed]))
         if stable_closed.any()

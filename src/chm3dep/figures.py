@@ -305,3 +305,53 @@ def tree_detail(build_dir: Path, out: Path, x: float, y: float, half: float = 10
     fig.savefig(out, dpi=150, bbox_inches="tight")
     plt.close(fig)
     return out
+
+
+def change_map(change_dir: Path, aoi: Path, out: Path, title: str) -> Path:
+    """Change classes (loss, new canopy, growth, stable) with a legend."""
+    _style()
+    from matplotlib.colors import ListedColormap
+    from matplotlib.patches import Patch
+
+    from .change import CHANGE_CLASSES, CHANGE_COLORS
+
+    with rasterio.open(change_dir / "change_class.tif") as src:
+        cls = src.read(1)
+        tf, crs = src.transform, src.crs
+    h, w = cls.shape
+    extent = (tf.c, tf.c + tf.a * w, tf.f + tf.e * h, tf.f)
+    colors = [
+        (r / 255, g / 255, b / 255, a / 255)
+        for r, g, b, a in (CHANGE_COLORS[i] for i in range(len(CHANGE_CLASSES)))
+    ]
+    fig, ax = plt.subplots(figsize=(9, 7.2))
+    ax.imshow(
+        cls,
+        cmap=ListedColormap(colors),
+        vmin=0,
+        vmax=len(colors) - 1,
+        extent=extent,
+        interpolation="nearest",
+    )
+    gpd.read_file(aoi).to_crs(crs).boundary.plot(ax=ax, color=TEXT_2, linewidth=0.8)
+    ax.set_axis_off()
+    ax.set_title(title, pad=10)
+    summary = json.loads((change_dir / "change.json").read_text())
+    labels = {
+        2: f"canopy loss, drop over 5 m ({summary['loss_ha']:.0f} ha)",
+        3: f"new canopy, rise over 5 m from open ({summary['gain_ha']:.0f} ha)",
+        4: f"growth, rise over 5 m in canopy ({summary['growth_ha']:.0f} ha)",
+        1: "no change beyond 5 m",
+    }
+    handles = [Patch(facecolor=colors[k], edgecolor=GRID, label=v) for k, v in labels.items()]
+    ax.legend(
+        handles=handles,
+        loc="lower left",
+        fontsize=9,
+        frameon=True,
+        facecolor=SURFACE,
+        edgecolor=GRID,
+    )
+    fig.savefig(out, dpi=150, bbox_inches="tight")
+    plt.close(fig)
+    return out
