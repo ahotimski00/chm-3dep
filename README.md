@@ -12,7 +12,9 @@ chm build --aoi aoi/scbi.geojson --res 1
 
 The example site is the Smithsonian Conservation Biology Institute (SCBI) in Front Royal,
 Virginia: 1,239 ha of eastern deciduous forest, old fields and pasture, including a NEON
-research site. An interactive map of the result is in [`docs/index.html`](docs/index.html).
+research site. The [interactive map](https://ahotimski00.github.io/chm-3dep/) shows the canopy
+heights over aerial imagery, with a hover readout, the change classes, and a before/after view
+of 2011 and 2022 aerial photos ([`docs/index.html`](docs/index.html)).
 
 ![Canopy height map of SCBI](docs/figures/chm_map.png)
 
@@ -124,6 +126,14 @@ stable canopy over nine years is plausible growth but also includes the sparser 
 missing some crown tops, which biases change upward. The south tip of the property has no
 2011 points and is left out.
 
+To check a patch by eye, open the web map's
+[Compare view](https://ahotimski00.github.io/chm-3dep/#compare): Virginia's spring 2011 and
+spring 2022 aerial photos sit on either side of a divider you can drag, with the change
+classes optionally on top. Both photo years were flown with leaves off, like the lidar;
+Virginia did not fly this area between 2018 and 2022, so 2022 is the closest photo after the
+December 2020 survey. `scripts/find_change_patches.py` lists the largest loss and gain
+patches with their coordinates, to know where to look.
+
 ## What a canopy height model is
 
 An airborne lidar sensor fires hundreds of thousands of laser pulses per second at the
@@ -195,6 +205,7 @@ A few lidar ideas the pipeline relies on:
 | [ETH Global Canopy Height 2020](https://doi.org/10.3929/ethz-b-000609802) (Lang et al. 2023) | Validation | 2020 | CC BY 4.0 |
 | [NEON](https://data.neonscience.org) DP3.30015.001 (lidar CHM), DP1.10098.001 (tree heights) | Validation, optional | 2019, 2021 | CC BY 4.0 |
 | [USGS The National Map imagery](https://basemap.nationalmap.gov) | Web map basemap | | Public domain |
+| [Virginia Base Mapping Program](https://vgin.vdem.virginia.gov) orthophotos (VBMP 2011, 2022), via VGIN's tile service | Web map before/after view | Spring 2011, spring 2022 (leaf-off) | Free with credit to the Virginia Geographic Information Network, Commonwealth of Virginia; for general information only |
 
 ## Limitations
 

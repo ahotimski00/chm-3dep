@@ -23,6 +23,16 @@ from `docs/`.
 - 2020 and 2011 builds, validation vs Meta v1/v2 and ETH, figures, trees, change, STAC,
   web map, README, 48 tests.
 
+## Done (2026-12-15)
+- Web map Compare view (`#compare`): VBMP spring 2011 and spring 2022 leaf-off photos from
+  VGIN's cached tile service, split by a draggable, keyboard-operable divider, with optional
+  change classes on top. VGIN asks for credit ("Virginia Geographic Information Network,
+  Commonwealth of Virginia"); it is on the map and in the README. VBMP covers SCBI in 2011,
+  2015, 2018 and 2022 only.
+- `scripts/capture_map.mjs`: repeatable 1280x800 screenshot of the live map with headless
+  Chrome (used for the portfolio thumbnail).
+- `scripts/find_change_patches.py`: largest loss and gain patches with lon/lat.
+
 ## Next
 - NEON validation needs a NEON account token (`NEON_TOKEN`); then rerun `chm validate` with
   `neon_2019,neon_2021` and add results to the README.
