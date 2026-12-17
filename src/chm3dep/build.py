@@ -93,6 +93,7 @@ class BuildConfig:
     cache_dir: Path = Path("data")
     keep_tiles: bool = False
     download_workers: int = 4  # parallel HTTP downloads for the EPT mirror
+    dry_run: bool = False  # report the download size and stop
 
 
 @dataclass(frozen=True)
@@ -291,19 +292,47 @@ def build(cfg: BuildConfig) -> BuildResult:
     if src.native_epsg and src.location.startswith("http"):
         # Phase 1: copy the EPT nodes under the AOI to a local mirror, with retries. Streaming
         # straight into PDAL failed on flaky connections because readers.ept does not retry.
-        cache = cfg.cache_dir / "ept" / src.name
+        # One cache per source and AOI: the trimmed hierarchy files are specific to the AOI.
+        cache = cfg.cache_dir / "ept" / src.name / Path(cfg.aoi).stem
         pad = cfg.buffer + 10
         b = aoi_utm.bounds
         native = transform_bounds(
             (b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad), epsg, src.native_epsg
         )
+        # Keep only nodes that touch the (buffered) AOI itself, not just its bounding box.
+        shape = gpd.GeoSeries([aoi_utm.buffer(pad)], crs=epsg).to_crs(src.native_epsg).iloc[0]
         limit = None if cfg.assume_yes else cfg.max_download_gb * 1e9
         try:
-            m = mirror(src.location, native, cache, workers=cfg.download_workers, max_bytes=limit)
+            m = mirror(
+                src.location,
+                native,
+                cache,
+                workers=cfg.download_workers,
+                max_bytes=limit,
+                polygon=shape,
+                dry_run=cfg.dry_run,
+            )
         except MirrorTooLarge as e:
             raise DownloadTooLarge(
                 f"{e} Use a smaller AOI, thin with --ept-resolution, or pass --yes."
             ) from e
+        if cfg.dry_run:
+            log.info(
+                "Dry run: %d EPT nodes, %s points, about %.0f MB to download",
+                m.nodes,
+                f"{m.points:,}",
+                m.est_bytes / 1e6,
+            )
+            return BuildResult(
+                cache,
+                {},
+                {
+                    "dry_run": True,
+                    "nodes": m.nodes,
+                    "points": m.points,
+                    "estimated_download_mb": round(m.est_bytes / 1e6, 1),
+                },
+            )
         log.info(
             "Local EPT mirror: %d nodes, %s points, %.2f GB (%.2f GB new)",
             m.nodes,

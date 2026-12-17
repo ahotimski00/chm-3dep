@@ -198,6 +198,154 @@ def cmd_web(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_lines(args: argparse.Namespace) -> int:
+    import geopandas as gpd
+
+    from .geo import WGS84, aoi_in, load_aoi, local_epsg
+    from .lines import HIFLD_CREDIT, OSM_CREDIT, hifld_lines, osm_lines, osm_towers
+
+    aoi = load_aoi(args.aoi)
+    utm = local_epsg(aoi)
+    box = gpd.GeoSeries([aoi_in(aoi, utm).buffer(args.margin)], crs=utm).to_crs(WGS84)
+    bbox = tuple(box.total_bounds)
+    g = osm_lines(bbox) if args.source == "osm" else hifld_lines(bbox)
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    g.to_file(out, driver="GeoJSON")
+    credit = OSM_CREDIT if args.source == "osm" else HIFLD_CREDIT
+    print(f"{len(g)} lines ({credit}) -> {out}")
+    if len(g):
+        km = g.assign(km=g.to_crs(utm).length / 1000)
+        print(km.groupby(["kind", "voltage"], dropna=False)["km"].sum().round(2).to_string())
+    if args.towers_out:
+        towers = osm_towers(bbox)
+        Path(args.towers_out).parent.mkdir(parents=True, exist_ok=True)
+        towers.to_file(args.towers_out, driver="GeoJSON")
+        print(f"{len(towers)} towers and poles (OpenStreetMap) -> {args.towers_out}")
+    return 0
+
+
+def cmd_corridor(args: argparse.Namespace) -> int:
+    import geopandas as gpd
+
+    from .geo import WGS84, aoi_in, load_aoi, local_epsg
+    from .lines import corridor
+
+    near = load_aoi(args.near)
+    utm = local_epsg(near)
+    lines = gpd.read_file(args.lines).to_crs(utm)
+    area, inside = corridor(lines, aoi_in(near, utm), args.length, args.width, args.voltage)
+    for gdf, path in ((area, args.out), (inside, args.lines_out)):
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        gdf.to_crs(WGS84).to_file(path, driver="GeoJSON")
+    a = area.iloc[0]
+    print(
+        f"{a['name']}: {a['length_m']:.0f} m long, {a['width_m']:.0f} m wide, "
+        f"{area.area.iloc[0] / 1e4:.1f} ha -> {args.out}"
+    )
+    print(
+        f"{len(inside)} line pieces inside, {inside.length.sum() / 1000:.2f} km -> {args.lines_out}"
+    )
+    return 0
+
+
+def cmd_strike(args: argparse.Namespace) -> int:
+    import geopandas as gpd
+    import rasterio
+    from rasterio.windows import from_bounds
+
+    from .figures import strike_map
+    from .lines import HIFLD_CREDIT, OSM_CREDIT
+    from .raster import write_cog
+    from .strike import StrikeParams, score_lines, summarize
+    from .strike import __doc__ as method
+
+    build = Path(args.build)
+    out = Path(args.out) if args.out else build / "strike"
+    summary = json.loads((build / "summary.json").read_text())
+    p = StrikeParams(
+        buffer=args.buffer,
+        clearance=args.clearance,
+        min_height=args.min_height,
+        conductor_height=args.conductor_height,
+        segment_length=args.segment,
+        wire_zone=args.wire_zone,
+        tower_radius=args.tower_radius,
+    )
+    with rasterio.open(build / "chm.tif") as src:
+        crs = src.crs
+        lines = gpd.read_file(args.lines).to_crs(crs)
+        if not args.no_clip:  # keep only the parts of lines the CHM covers
+            aoi = gpd.read_file(summary["aoi"]).to_crs(crs).geometry.union_all()
+            lines = lines.clip(aoi)
+            lines = lines[~lines.geometry.is_empty & (lines.length > 1)]
+        if lines.empty:
+            print("No power lines inside the CHM area.")
+            return 1
+        pad = args.buffer + 60
+        xmin, ymin, xmax, ymax = lines.total_bounds
+        win = from_bounds(xmin - pad, ymin - pad, xmax + pad, ymax + pad, src.transform)
+        win = (
+            win.round_offsets()
+            .round_lengths()
+            .intersection(rasterio.windows.Window(0, 0, src.width, src.height))
+        )
+        chm = src.read(1, window=win, masked=True).astype("float32").filled(np.nan)
+        tf = src.window_transform(win)
+    tops = None
+    if (build / "trees.gpkg").exists():
+        tops = gpd.read_file(
+            build / "trees.gpkg",
+            layer="tree_tops",
+            bbox=(xmin - pad, ymin - pad, xmax + pad, ymax + pad),
+        )
+    towers = gpd.read_file(args.towers) if args.towers else None
+    r = score_lines(chm, tf, crs, lines, p, tops, towers)
+    out.mkdir(parents=True, exist_ok=True)
+    r.segments.to_parquet(out / "segments.parquet")
+    r.segments.to_crs(4326).to_file(out / "segments.geojson", driver="GeoJSON")
+    strike_trees = r.tops[r.tops["strike"]]
+    if len(strike_trees):
+        strike_trees.to_crs(4326).to_file(out / "strike_trees.geojson", driver="GeoJSON")
+    write_cog(
+        out / "strike_excess.tif",
+        r.excess,
+        tf,
+        crs,
+        descriptions=["excess height of strike cells over the height needed (m)"],
+    )
+    sources = set(gpd.read_file(args.lines)["source"].dropna()) if "source" in lines else set()
+    credit = OSM_CREDIT if "OpenStreetMap" in sources else HIFLD_CREDIT
+    wesm = summary["source"].get("wesm") or {}
+    stats = summarize(r.segments)
+    meta = {
+        "summary": stats,
+        "parameters": p.to_dict(),
+        "chm": {
+            "build": str(build),
+            "source": summary["source"]["name"],
+            "flown": [wesm.get("collect_start"), wesm.get("collect_end")],
+        },
+        "lines": {"file": args.lines, "credit": credit},
+        "method": method,
+        "note": "Screening only. Not validated against outage or inspection records.",
+    }
+    (out / "summary.json").write_text(json.dumps(meta, indent=2, default=str))
+    title = args.title or f"Strike-tree risk by {p.segment_length:g} m segment"
+    fig = strike_map(
+        build, out, Path(args.map) if args.map else out / "risk_map.png", title, credit
+    )
+    print(json.dumps(stats, indent=2))
+    top = r.segments[r.segments["scored"]].nlargest(5, "risk")
+    print(
+        top[
+            ["segment_id", "voltage", "risk", "strike_trees", "max_excess_m", "canopy_pct"]
+        ].to_string(index=False)
+    )
+    print(f"outputs: {out}  map: {fig}")
+    return 0
+
+
 def cmd_build(args: argparse.Namespace) -> int:
     from .build import BuildConfig, DownloadTooLarge, build
 
@@ -228,12 +376,16 @@ def cmd_build(args: argparse.Namespace) -> int:
         cache_dir=Path(args.cache_dir),
         keep_tiles=args.keep_tiles,
         download_workers=args.download_workers,
+        dry_run=args.dry_run,
     )
     try:
         result = build(cfg)
     except DownloadTooLarge as e:
         print(f"Stopped: {e}", file=sys.stderr)
         return 2
+    if result.summary.get("dry_run"):
+        print(json.dumps(result.summary, indent=2))
+        return 0
     print(json.dumps(result.summary["stats"], indent=2))
     for k, v in result.files.items():
         print(f"  {k:<16} {v}")
@@ -333,6 +485,66 @@ def make_parser() -> argparse.ArgumentParser:
     w.add_argument("--res", type=float, default=1.25, help="cell size in EPSG:3857 units")
     w.set_defaults(func=cmd_web)
 
+    ln = sub.add_parser("lines", help="download power lines around an AOI")
+    ln.add_argument("--aoi", required=True, help="AOI polygon file")
+    ln.add_argument(
+        "--source",
+        choices=["osm", "hifld"],
+        default="osm",
+        help="OpenStreetMap (ODbL) or the archived HIFLD transmission lines",
+    )
+    ln.add_argument("--margin", type=float, default=1000.0, help="meters around the AOI")
+    ln.add_argument("--out", required=True, help="output GeoJSON")
+    ln.add_argument("--towers-out", help="also save OSM towers and poles (GeoJSON)")
+    ln.set_defaults(func=cmd_lines)
+
+    co = sub.add_parser("corridor", help="cut a corridor along a power line to build a CHM for")
+    co.add_argument("--lines", required=True, help="lines from `chm lines`")
+    co.add_argument("--near", required=True, help="pick the stretch closest to this polygon")
+    co.add_argument("--voltage", help="only lines with this voltage tag, e.g. 500000")
+    co.add_argument("--length", type=float, default=4000.0, help="corridor length (m)")
+    co.add_argument("--width", type=float, default=120.0, help="corridor width (m)")
+    co.add_argument("--out", required=True, help="corridor polygon GeoJSON (use as --aoi)")
+    co.add_argument("--lines-out", required=True, help="lines clipped to the corridor")
+    co.set_defaults(func=cmd_corridor)
+
+    sk = sub.add_parser("strike", help="flag strike trees along power lines and score segments")
+    sk.add_argument("--build", required=True, help="output folder of `chm build`")
+    sk.add_argument("--lines", required=True, help="power lines (GeoJSON or any vector file)")
+    sk.add_argument("--out", help="output folder (default <build>/strike)")
+    sk.add_argument("--buffer", type=float, default=30.0, help="meters either side of a line")
+    sk.add_argument(
+        "--clearance",
+        type=float,
+        default=0.0,
+        help="extra meters a tree must exceed beyond its distance to the line",
+    )
+    sk.add_argument("--min-height", type=float, default=5.0, help="shortest tree (m)")
+    sk.add_argument(
+        "--conductor-height",
+        type=float,
+        help="wire height (m); default treats the wire as at ground level",
+    )
+    sk.add_argument("--segment", type=float, default=100.0, help="segment length (m)")
+    sk.add_argument(
+        "--wire-zone",
+        type=float,
+        default=0.0,
+        help="ignore cells closer than this to a line, where lidar sees the wires",
+    )
+    sk.add_argument("--towers", help="tower and pole points to mask (from `chm lines`)")
+    sk.add_argument(
+        "--tower-radius", type=float, default=10.0, help="meters around each tower or pole to mask"
+    )
+    sk.add_argument(
+        "--no-clip",
+        action="store_true",
+        help="score lines outside the CHM's AOI too (they show as unscored)",
+    )
+    sk.add_argument("--map", help="map PNG path (default <out>/risk_map.png)")
+    sk.add_argument("--title", help="map title")
+    sk.set_defaults(func=cmd_strike)
+
     b = sub.add_parser("build", help="build a CHM and structure products for an AOI")
     b.add_argument("--aoi", required=True, help="AOI polygon file")
     b.add_argument("--res", type=float, default=1.0, help="cell size in meters (default 1)")
@@ -379,6 +591,11 @@ def make_parser() -> argparse.ArgumentParser:
     )
     b.add_argument("--workers", type=int, default=4, help="parallel tiles")
     b.add_argument("--download-workers", type=int, default=4, help="parallel EPT downloads")
+    b.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="report how much lidar would be downloaded, then stop",
+    )
     b.add_argument(
         "--max-download-gb",
         type=float,

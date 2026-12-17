@@ -355,3 +355,202 @@ def change_map(change_dir: Path, aoi: Path, out: Path, title: str) -> Path:
     fig.savefig(out, dpi=150, bbox_inches="tight")
     plt.close(fig)
     return out
+
+
+RISK = LinearSegmentedColormap.from_list(  # one hue, light to dark: risk is a magnitude
+    "risk", ["#fde3cf", "#f6a46b", "#e3642a", "#b13c0e", "#6e2205"]
+)
+STRIKE_COLOR = "#6250d6"  # categorical slot 7 (violet): strike cells are an identity
+
+
+def hillshade(
+    dem: np.ndarray, res: float, azimuth: float = 315, altitude: float = 45
+) -> np.ndarray:
+    """Shaded relief (0 to 1) from an elevation grid with square cells of `res` meters."""
+    z = np.where(np.isfinite(dem), dem, np.nanmean(dem))
+    dzdy, dzdx = np.gradient(z, res)
+    slope = np.arctan(np.hypot(dzdx, dzdy))
+    aspect = np.arctan2(-dzdx, dzdy)
+    az, alt = np.radians(360 - azimuth + 90), np.radians(altitude)
+    shade = np.sin(alt) * np.cos(slope) + np.cos(alt) * np.sin(slope) * np.cos(az - aspect)
+    return np.clip(shade, 0, 1)
+
+
+def _strike_layers(
+    ax: plt.Axes, shade: np.ndarray, chm: np.ndarray, strike: np.ndarray, extent: tuple
+) -> None:
+    """Hillshade, canopy and strike cells, with no-data areas left blank."""
+    gray = plt.get_cmap("gray").copy()
+    gray.set_bad(SURFACE)
+    ax.imshow(
+        np.ma.masked_invalid(shade),
+        cmap=gray,
+        vmin=0,
+        vmax=1,
+        extent=extent,
+        interpolation="bilinear",
+    )
+    ax.imshow(
+        np.ma.masked_where(~(chm >= 2), chm),
+        cmap=CANOPY,
+        vmin=0,
+        vmax=45,
+        alpha=0.55,
+        extent=extent,
+        interpolation="nearest",
+    )
+    one = LinearSegmentedColormap.from_list("strike", [STRIKE_COLOR, STRIKE_COLOR])
+    ax.imshow(
+        np.ma.masked_where(~strike, strike.astype(float)),
+        cmap=one,
+        vmin=0,
+        vmax=1,
+        extent=extent,
+        interpolation="nearest",
+    )
+
+
+def strike_map(build_dir: Path, strike_dir: Path, out: Path, title: str, credit: str) -> Path:
+    """Segments colored by risk over a hillshade, plus a close-up of the riskiest segment."""
+    _style()
+    from matplotlib.cm import ScalarMappable
+    from matplotlib.colors import Normalize
+    from matplotlib.lines import Line2D
+    from matplotlib.patches import Patch, Rectangle
+    from rasterio.windows import from_bounds
+
+    segs = gpd.read_parquet(strike_dir / "segments.parquet")
+    with rasterio.open(strike_dir / "strike_excess.tif") as src:
+        excess = src.read(1, masked=True).filled(np.nan)
+        tf, b = src.transform, src.bounds
+    layers = {}
+    for name in ("dtm", "chm"):
+        with rasterio.open(build_dir / f"{name}.tif") as src:
+            win = from_bounds(b.left, b.bottom, b.right, b.top, src.transform)
+            layers[name] = (
+                src.read(1, window=win, boundless=True, masked=True, out_shape=excess.shape)
+                .astype("float32")
+                .filled(np.nan)
+            )
+    dtm, chm = layers["dtm"], layers["chm"]
+    shade = np.where(np.isfinite(dtm), hillshade(dtm, tf.a), np.nan)
+    strike = np.isfinite(excess)
+    extent = (b.left, b.right, b.bottom, b.top)
+    width, height = b.right - b.left, b.top - b.bottom
+
+    # Main map on the left, a close-up of the riskiest segment on the right.
+    aspect = height / width
+    fig = plt.figure(figsize=(12, max(5.5, min(10.0, 7.6 * aspect + 1.6))))
+    grid = fig.add_gridspec(1, 2, width_ratios=[2.4, 1], wspace=0.06)
+    ax = fig.add_subplot(grid[0])
+    ins = fig.add_subplot(grid[1])
+    _strike_layers(ax, shade, chm, strike, extent)
+    norm = Normalize(0, 100)
+    unscored = segs[~segs["scored"]]
+    if len(unscored):
+        unscored.plot(ax=ax, color=TEXT_2, linewidth=1.5, linestyle=(0, (2, 2)))
+    scored = segs[segs["scored"]]
+    scored.plot(ax=ax, color=SURFACE, linewidth=4.5)  # a halo so colors read over any ground
+    scored.plot(ax=ax, column="risk", cmap=RISK, norm=norm, linewidth=2.8)
+    ax.set_xlim(b.left, b.right)
+    ax.set_ylim(b.bottom, b.top)
+    ax.set_axis_off()
+    ax.set_title(title, pad=10)
+    bar = 500 if width > 1500 else 100
+    x0, y0 = b.right - 0.04 * width - bar, b.bottom + 0.04 * height
+    ax.plot([x0, x0 + bar], [y0, y0], color=TEXT, linewidth=2, solid_capstyle="butt")
+    ax.text(
+        x0 + bar / 2,
+        y0 + 0.012 * height,
+        f"{bar} m",
+        ha="center",
+        va="bottom",
+        fontsize=9,
+        color=TEXT,
+    )
+
+    # Close-up: strike cells and the tops of strike trees around the riskiest segment.
+    ins.set_axis_off()
+    if len(scored):
+        top = scored.loc[scored["risk"].idxmax()]
+        cx, cy = top.geometry.centroid.x, top.geometry.centroid.y
+        gb = top.geometry.bounds
+        half = max(90.0, 0.65 * max(gb[2] - gb[0], gb[3] - gb[1]))
+        ib = (cx - half, cy - half, cx + half, cy + half)
+        ax.add_patch(
+            Rectangle((ib[0], ib[1]), 2 * half, 2 * half, fill=False, edgecolor=TEXT, linewidth=1.2)
+        )
+        _strike_layers(ins, shade, chm, strike, extent)
+        segs.plot(ax=ins, color=SURFACE, linewidth=3.5)
+        segs.plot(ax=ins, column="risk", cmap=RISK, norm=norm, linewidth=2)
+        trees_path = strike_dir / "strike_trees.geojson"
+        if trees_path.exists():
+            trees = gpd.read_file(trees_path).to_crs(segs.crs).cx[ib[0] : ib[2], ib[1] : ib[3]]
+            ins.scatter(
+                trees.geometry.x, trees.geometry.y, s=10, color=TEXT, linewidths=0, zorder=5
+            )
+        ins.set_xlim(ib[0], ib[2])
+        ins.set_ylim(ib[1], ib[3])
+        ins.set_aspect("equal")
+        ins.set_axis_on()
+        ins.set_xticks([])
+        ins.set_yticks([])
+        ins.set_xlabel("")
+        ins.set_ylabel("")
+        ins.grid(False)
+        for spine in ins.spines.values():
+            spine.set_visible(True)
+            spine.set_edgecolor(TEXT)
+        ins.set_title(
+            f"Close-up (boxed): riskiest segment\nscore {top['risk']:.0f}, "
+            f"{int(top['strike_trees'])} strike trees, {2 * half:.0f} m across",
+            fontsize=9,
+            loc="left",
+            fontweight="normal",
+        )
+        handles = [
+            Patch(facecolor=STRIKE_COLOR, label="strike cells: tall enough\nto reach the line"),
+            Line2D(
+                [], [], marker="o", color=TEXT, linestyle="", markersize=4, label="strike tree tops"
+            ),
+        ]
+        if len(unscored):
+            handles.append(
+                Line2D(
+                    [],
+                    [],
+                    color=TEXT_2,
+                    linestyle=(0, (2, 2)),
+                    linewidth=1.5,
+                    label="not scored (little lidar)",
+                )
+            )
+        ins.legend(
+            handles=handles,
+            loc="upper left",
+            bbox_to_anchor=(0, -0.04),
+            fontsize=8.5,
+            frameon=False,
+        )
+
+    cb = fig.colorbar(
+        ScalarMappable(norm=norm, cmap=RISK),
+        ax=ax,
+        orientation="horizontal",
+        fraction=0.035,
+        pad=0.02,
+        aspect=40,
+    )
+    cb.set_label("segment risk score (0 to 100)", color=TEXT_2)
+    cb.outline.set_visible(False)
+    fig.text(
+        0.01,
+        0.005,
+        f"Lidar: USGS 3DEP. {credit}. Screening only, not validated against outage records.",
+        fontsize=7.5,
+        color=TEXT_2,
+    )
+    out.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out, dpi=150, bbox_inches="tight")
+    plt.close(fig)
+    return out

@@ -3,8 +3,9 @@
 Canopy height models and forest structure summaries from free USGS 3DEP lidar, built with
 PDAL and driven by a small Python CLI. One command turns a boundary file into a 1 m canopy
 height map, canopy cover, height classes and per-hectare statistics. Further commands check
-the result against global canopy height maps, find individual trees, and map change between
-two lidar surveys.
+the result against global canopy height maps, find individual trees, map change between
+two lidar surveys, and flag strike trees (trees tall enough to hit a power line if they fall)
+along power line corridors.
 
 ```bash
 chm build --aoi aoi/scbi.geojson --res 1
@@ -134,6 +135,137 @@ Virginia did not fly this area between 2018 and 2022, so 2022 is the closest pho
 December 2020 survey. `scripts/find_change_patches.py` lists the largest loss and gain
 patches with their coordinates, to know where to look.
 
+## Vegetation risk along power lines (strike trees)
+
+A strike tree is a tree tall enough to hit a power line if it falls toward it. `chm strike`
+finds them in a CHM along a set of power lines, splits the lines into segments of about 100 m,
+and gives each segment a 0 to 100 risk score, a map, and GeoParquet and GeoJSON tables.
+
+![Strike-tree risk along SCBI's distribution lines](docs/figures/strike_risk_scbi.png)
+
+### Method
+
+- **Distance to the line.** Every CHM cell within the buffer of a line (30 m by default) gets
+  its exact horizontal distance to the line, measured from the cell center.
+- **The strike test.** A cell is a strike cell when its height is at least the minimum tree
+  height (5 m) and taller than its distance to the line plus a clearance (0 m by default). This
+  treats the wire as if it were at ground level, which flags every tree that could reach the
+  line's footprint: a conservative screen. With `--conductor-height H`, a tree instead has to
+  reach a wire H meters up when it falls, so it needs a height of at least sqrt(d² + H²).
+- **Strike trees.** The same test runs on the detected tree tops (`chm trees`), so the count is
+  of trees rather than cells.
+- **Wires and towers.** 3DEP does not classify wires or towers in most projects, so the lidar
+  returns from conductors and lattice towers read as tall "trees" right at the line. Cells
+  closer than `--wire-zone` meters to a line, and within `--tower-radius` of a tower or pole
+  point from OpenStreetMap, are left out. `scripts/corridor_profile.py` shows where the wires
+  sit: in a cleared right-of-way, a band of 15 m+ heights next to the line is the conductors.
+- **Segments.** Each line is cut into equal pieces of about 100 m, and every cell and tree top
+  is assigned to its nearest segment. Per segment: strike trees, strike cells and their area,
+  maximum and mean excess height (how far strike cells overshoot what they need), canopy share
+  of the corridor (cells at 2 m or taller), and lidar coverage of the corridor.
+
+### Risk score
+
+```
+risk = 100 * ( 0.5 * min(1, strike trees per 100 m / 20)
+             + 0.3 * min(1, max excess height / 20 m)
+             + 0.2 * canopy share of the corridor )
+```
+
+Segments with less than half their corridor covered by lidar get no score. The weights and the
+two reference values (20 trees per 100 m, 20 m) are parameters of `StrikeParams`. The reference
+values were raised from an initial 10 and 10 because at 10 m, 93% of SCBI's segments hit the
+excess cap and the score stopped separating them. The score ranks segments against each other;
+it is not a probability of failure.
+
+### Parameters
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--buffer` | 30 m | distance either side of a line that is searched |
+| `--clearance` | 0 m | extra margin a tree must exceed beyond its distance to the line |
+| `--min-height` | 5 m | shortest vegetation that counts as a tree |
+| `--conductor-height` | none | wire height; none treats the wire as at ground level |
+| `--segment` | 100 m | target segment length |
+| `--wire-zone` | 0 m | ignore cells this close to a line (where lidar sees the wires) |
+| `--towers`, `--tower-radius` | none, 10 m | tower and pole points to mask, and how far around them |
+
+### Two test areas
+
+| | SCBI distribution lines | 500 kV corridor near Front Royal |
+|---|---|---|
+| Lines (OpenStreetMap) | 2.46 km of 34.5 kV line, 0.62 km of minor line | two 500 kV circuits about 37 m apart (3.9 and 4.0 km), two distribution crossings |
+| CHM | the SCBI build (December 2020 survey) | a new 4 km by 170 m corridor build, same survey, 68 MB of lidar, 3 minutes |
+| Settings | buffer 30 m, no wire zone | buffer 40 m, wire zone 15 m, 149 OSM towers and poles masked |
+| Segments | 30 (all scored) | 85 (77 scored) |
+| Strike trees | 340, in 29 of 30 segments | 42, in 17 segments |
+| Risk score | mean 53, highest 93 | mean 14, highest 68 |
+
+At SCBI the lines run through forest edges and old fields, and nearly every segment has trees
+that could reach them. Along the 500 kV corridor the right-of-way is cleared: heights stay near
+0 m out to about 20 m from each circuit, and forest starts about 25 m out, so the circuits
+score low and the riskiest segment is a distribution line crossing the corridor through forest.
+
+The two areas need different settings. Near the 34.5 kV line the CHM shows no wire signature
+(the 90th percentile height within 4 m of the line is about 3 m), so no wire zone is needed.
+Near the 500 kV circuits, 10 to 15% of cells within 10 m of a circuit read over 15 m tall, and a
+first run with a 12 m wire zone still found a perfectly straight row of "tree tops" about 13 m
+out: the outer conductors. A 15 m wire zone removes them. The buffer is 40 m there because the
+trees start at the edge of a wide right-of-way.
+
+![Strike-tree risk along two 500 kV circuits](docs/figures/strike_risk_500kv.png)
+
+### Limitations
+
+- **The lidar is from December 2020.** Trees have grown about six seasons since, and some have
+  been cut or have fallen. The scores describe the corridor as it was then.
+- **No species, health or lean.** A dead or leaning tree is much more likely to fall than a
+  healthy one, and some species fail more often. A CHM sees only height.
+- **The line height is assumed.** By default the wire is treated as being at ground level,
+  which flags more trees than a real conductor height would. `--conductor-height` uses a fixed
+  height for every span, but conductors sag between towers.
+- **Wires and towers are masked, not modeled.** Inside the wire zone the method sees nothing,
+  so a tree growing up under the conductors would be missed. Towers and poles missing from
+  OpenStreetMap can still show up as strike cells.
+- **3DEP accuracy.** The survey is QL2: about 10 cm vertical accuracy on open ground and about
+  5 points per m². A leaf-off survey can miss the very top of some crowns, and tree heights and
+  distances carry errors of about a meter.
+- **Line positions.** OpenStreetMap line geometry can be off by a few meters, which shifts every
+  distance. OSM voltage tags are incomplete: SCBI's minor line has none.
+- **Not validated.** The scores have not yet been compared with outage, inspection or trimming
+  records.
+
+### Data
+
+| Data | Use | License |
+|---|---|---|
+| [OpenStreetMap](https://www.openstreetmap.org/copyright) `power=line`, `power=minor_line`, `power=tower`, `power=pole` via the Overpass API | lines and towers | ODbL: maps credit "© OpenStreetMap contributors"; published data derived from the lines must also be ODbL, so the scored segment files stay in the gitignored `outputs/` folder |
+| HIFLD Electric Power Transmission Lines (archived copy, since HIFLD Open shut down in August 2025) | checked in `scripts/power_lines_check.py`; not used for scoring | US government work |
+| USGS 3DEP lidar | CHM | public domain |
+
+### Commands
+
+```bash
+chm lines --aoi aoi/scbi.geojson --source osm --margin 1500 --out data/lines/scbi_osm.geojson
+chm strike --build outputs/scbi_2020 --lines data/lines/scbi_osm.geojson
+
+# The 500 kV corridor: cut it, check the lidar size, build, then score
+chm corridor --lines data/lines/scbi_osm.geojson --near aoi/scbi.geojson --voltage 500000 \
+  --length 4000 --width 170 --out data/aoi/scbi_500kv.geojson \
+  --lines-out data/lines/scbi_500kv_lines.geojson
+chm build --aoi data/aoi/scbi_500kv.geojson --year 2020 --dry-run
+chm build --aoi data/aoi/scbi_500kv.geojson --year 2020 --out outputs/scbi_500kv_2020
+chm lines --aoi data/aoi/scbi_500kv.geojson --margin 100 \
+  --out data/lines/scbi_500kv_osm_all.geojson --towers-out data/lines/scbi_500kv_towers.geojson
+chm trees --build outputs/scbi_500kv_2020
+chm strike --build outputs/scbi_500kv_2020 --lines data/lines/scbi_500kv_lines.geojson \
+  --buffer 40 --wire-zone 15 --towers data/lines/scbi_500kv_towers.geojson
+```
+
+Each run writes `segments.parquet` and `segments.geojson`, `strike_trees.geojson`,
+`strike_excess.tif` (excess height of strike cells) and `summary.json` (parameters, formula and
+headline numbers) to `<build>/strike/`.
+
 ## What a canopy height model is
 
 An airborne lidar sensor fires hundreds of thousands of laser pulses per second at the
@@ -205,6 +337,7 @@ A few lidar ideas the pipeline relies on:
 | [ETH Global Canopy Height 2020](https://doi.org/10.3929/ethz-b-000609802) (Lang et al. 2023) | Validation | 2020 | CC BY 4.0 |
 | [NEON](https://data.neonscience.org) DP3.30015.001 (lidar CHM), DP1.10098.001 (tree heights) | Validation, optional | 2019, 2021 | CC BY 4.0 |
 | [USGS The National Map imagery](https://basemap.nationalmap.gov) | Web map basemap | | Public domain |
+| [OpenStreetMap](https://www.openstreetmap.org/copyright) power lines, towers and poles | Strike-tree screening | Queried December 2026 | ODbL; maps credit "© OpenStreetMap contributors" |
 | [Virginia Base Mapping Program](https://vgin.vdem.virginia.gov) orthophotos (VBMP 2011, 2022), via VGIN's tile service | Web map before/after view | Spring 2011, spring 2022 (leaf-off) | Free with credit to the Virginia Geographic Information Network, Commonwealth of Virginia; for general information only |
 
 ## Limitations
@@ -273,7 +406,7 @@ collection (a standard JSON catalog) describing every file, with flight dates an
 .conda/env/bin/python -m pytest -m "not network"
 ```
 
-47 tests run in about 15 seconds. Two of them are end-to-end builds of a 200 m square of real
+57 tests run in about 20 seconds. Two of them are end-to-end builds of a 200 m square of real
 3DEP points stored in `tests/data` (2.8 MB), one in a single tile and one split into four,
 which also checks that tile seams do not show.
 

@@ -65,3 +65,19 @@ def test_stac_item_from_sample_build(sample_build, tmp_path) -> None:  # type: i
     assert coll["type"] == "Collection" and item["properties"]["proj:code"] == "EPSG:6346"
     assert item["assets"]["chm"]["href"].endswith("chm.tif")
     assert not item["assets"]["chm"]["href"].startswith("/")  # relative, portable
+
+
+def test_polygon_filter_skips_nodes_outside_a_thin_corridor() -> None:
+    from shapely.geometry import LineString
+    from shapely.prepared import prep
+
+    from chm3dep.ept_mirror import node_overlaps
+
+    cube = (0.0, 0.0, 0.0, 800.0, 800.0, 800.0)
+    corridor = LineString([(0, 0), (800, 800)]).buffer(20)  # a diagonal strip
+    bounds = corridor.bounds  # its bounding box is the whole cube
+    corner = (3, 7, 0, 0)  # 100 m square at the far bottom-right corner, away from the strip
+    on_line = (3, 3, 3, 0)
+    assert node_overlaps(corner, cube, bounds)  # bounding box alone keeps it
+    assert not node_overlaps(corner, cube, bounds, prep(corridor))
+    assert node_overlaps(on_line, cube, bounds, prep(corridor))

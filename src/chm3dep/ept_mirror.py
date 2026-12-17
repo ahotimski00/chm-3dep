@@ -22,6 +22,9 @@ from pathlib import Path
 
 import requests
 from requests.adapters import HTTPAdapter
+from shapely.geometry import box
+from shapely.geometry.base import BaseGeometry
+from shapely.prepared import prep
 from urllib3.util.retry import Retry
 
 from .geo import Bounds
@@ -71,6 +74,14 @@ def _overlaps(a: Bounds, b: Bounds) -> bool:
     return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
 
 
+def node_overlaps(key: Key, cube: tuple[float, ...], bounds: Bounds, shape: object = None) -> bool:
+    """Whether a node's square overlaps the AOI bounds and, if given, the (prepared) AOI shape."""
+    nb = node_bounds(key, cube)
+    if not _overlaps(nb, bounds):
+        return False
+    return shape is None or bool(shape.intersects(box(*nb)))  # type: ignore[attr-defined]
+
+
 def parse_key(text: str) -> Key:
     d, x, y, z = (int(v) for v in text.split("-"))
     return d, x, y, z
@@ -83,6 +94,7 @@ class MirrorResult:
     points: int
     bytes_downloaded: int
     bytes_total: int
+    est_bytes: float = 0.0
 
 
 def _get(session: requests.Session, url: str, attempts: int = 8) -> bytes:
@@ -111,14 +123,25 @@ def _write_atomic(path: Path, data: bytes) -> None:
 
 
 def mirror(
-    url: str, bounds: Bounds, dest: Path, workers: int = 4, max_bytes: float | None = None
+    url: str,
+    bounds: Bounds,
+    dest: Path,
+    workers: int = 4,
+    max_bytes: float | None = None,
+    polygon: BaseGeometry | None = None,
+    dry_run: bool = False,
 ) -> MirrorResult:
-    """Mirror every EPT node overlapping `bounds` (in the dataset's CRS) into `dest`.
+    """Mirror every EPT node overlapping the AOI (in the dataset's CRS) into `dest`.
 
-    The hierarchy files (a few KB each) list every node's point count, so the download size is
-    known before any point data moves; `max_bytes` stops the mirror there if it is too big.
-    Whole nodes are copied, including the parts of coarse nodes that reach past the AOI, so the
-    download is larger than the AOI's own share of points.
+    Nodes are kept when their square overlaps `bounds`, or, when `polygon` is given, the
+    polygon itself, which matters for long thin AOIs such as a power line corridor whose
+    bounding box is mostly empty. The hierarchy files (a few KB each) list every node's point
+    count, so the download size is known before any point data moves; `max_bytes` stops the
+    mirror there if it is too big, and `dry_run` stops it there in any case. Whole nodes are
+    copied, including the parts of coarse nodes that reach past the AOI.
+
+    The original hierarchy files are kept in `ept-hierarchy-raw/`; `ept-hierarchy/` gets copies
+    trimmed to the kept nodes, so PDAL's reader never asks for a node that was not copied.
     """
     base = url.rsplit("/", 1)[0]
     session = _session(workers)
@@ -130,22 +153,30 @@ def mirror(
     cube = tuple(float(v) for v in meta["bounds"])
     ext = {"laszip": "laz", "binary": "bin", "zstandard": "zst"}[meta.get("dataType", "laszip")]
 
+    shape = prep(polygon) if polygon is not None else None
+
+    def keep(key: Key) -> bool:
+        return node_overlaps(key, cube, bounds, shape)
+
     # Walk the hierarchy, keeping overlapping nodes and fetching sub-hierarchies as needed.
     wanted: dict[Key, int] = {}
     pending = ["0-0-0-0"]
     while pending:
         name = pending.pop()
-        hpath = dest / "ept-hierarchy" / f"{name}.json"
-        if not hpath.exists():
-            _write_atomic(hpath, _get(session, f"{base}/ept-hierarchy/{name}.json"))
-        for k, count in json.loads(hpath.read_text()).items():
+        raw_path = dest / "ept-hierarchy-raw" / f"{name}.json"
+        if not raw_path.exists():
+            _write_atomic(raw_path, _get(session, f"{base}/ept-hierarchy/{name}.json"))
+        kept: dict[str, int] = {}
+        for k, count in json.loads(raw_path.read_text()).items():
             key = parse_key(k)
-            if not _overlaps(node_bounds(key, cube), bounds):
+            if not keep(key):
                 continue
+            kept[k] = count
             if count == -1:
                 pending.append(k)
             elif count > 0:
                 wanted[key] = int(count)
+        _write_atomic(dest / "ept-hierarchy" / f"{name}.json", json.dumps(kept).encode())
 
     def fetch(key: Key) -> int:
         name = "-".join(str(v) for v in key)
@@ -158,6 +189,8 @@ def mirror(
 
     keys = sorted(wanted)
     est = sum(wanted.values()) * BYTES_PER_POINT
+    if dry_run:
+        return MirrorResult(ept_path, len(keys), sum(wanted.values()), 0, 0, est)
     if max_bytes is not None and est > max_bytes:
         raise MirrorTooLarge(
             f"{len(keys)} EPT nodes, about {est / 1e9:.1f} GB, are needed for this AOI "
@@ -177,4 +210,4 @@ def mirror(
                     "  %d/%d nodes, %.0f MB downloaded this run", done, len(keys), downloaded / 1e6
                 )
     total = sum((dest / "ept-data" / f"{'-'.join(map(str, k))}.{ext}").stat().st_size for k in keys)
-    return MirrorResult(ept_path, len(keys), sum(wanted.values()), downloaded, total)
+    return MirrorResult(ept_path, len(keys), sum(wanted.values()), downloaded, total, est)

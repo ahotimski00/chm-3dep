@@ -44,3 +44,20 @@ from `docs/`.
 - This Mac: 8 GB RAM. Keep `--workers` at 3 or fewer; swap fills the disk.
 - 2011 survey has no points over the south tip of the property.
 - Tree detection is unvalidated (needs NEON stem data).
+
+## Done (2026-12-17): strike-tree screening
+- `chm lines` (OSM power lines and towers via Overpass, with server fallback; HIFLD archive as an
+  option), `chm corridor` (a stretch of line plus a buffer, to build a CHM for), `chm strike`
+  (strike cells and trees, 100 m segments, 0 to 100 risk score, GeoParquet/GeoJSON, map).
+- EPT mirror filters nodes by the AOI polygon, not just its bounding box; `chm build --dry-run`
+  reports the download first. Caches are now per source and AOI (`data/ept/<source>/<aoi>/`);
+  the older SCBI cache at `data/ept/<source>/` is unused and can be deleted.
+- Score references set to 20 strike trees per 100 m and 20 m excess (10 and 10 saturated).
+- 3DEP leaves wires and towers unclassified: the 500 kV corridor needs `--wire-zone 15` and OSM
+  tower masking (`scripts/corridor_profile.py` shows the wire band). The 34.5 kV line needs none.
+- OSM data is ODbL: scored segment files stay in `outputs/`; only map images are committed.
+
+## Next (strike trees)
+- Compare segment scores with outage or trimming records (not validated yet).
+- Detect wires from the point cloud (linear, isolated returns) instead of a fixed wire zone.
+
