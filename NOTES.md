@@ -51,7 +51,7 @@ from `docs/`.
   (strike cells and trees, 100 m segments, 0 to 100 risk score, GeoParquet/GeoJSON, map).
 - EPT mirror filters nodes by the AOI polygon, not just its bounding box; `chm build --dry-run`
   reports the download first. Caches are now per source and AOI (`data/ept/<source>/<aoi>/`);
-  the older SCBI cache at `data/ept/<source>/` is unused and can be deleted.
+  the older SCBI cache at `data/ept/<source>/` was deleted on 2026-12-23.
 - Score references set to 20 strike trees per 100 m and 20 m excess (10 and 10 saturated).
 - 3DEP leaves wires and towers unclassified: the 500 kV corridor needs `--wire-zone 15` and OSM
   tower masking (`scripts/corridor_profile.py` shows the wire band). The 34.5 kV line needs none.
